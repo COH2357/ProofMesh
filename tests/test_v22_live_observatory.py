@@ -250,4 +250,5 @@ def test_dashboard_responsive_contract():
     assert '@media(max-width:900px)' in PAGE
     assert 'min-width:680px' in PAGE
     assert 'prefers-reduced-motion' in PAGE
+    assert 'max(12px,env(safe-area-inset-right)) 40px max(12px,env(safe-area-inset-left))' in PAGE
     assert '-webkit-overflow-scrolling:touch' in PAGE

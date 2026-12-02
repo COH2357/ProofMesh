@@ -48,7 +48,7 @@ nav a[aria-current]{color:var(--sea);border-color:var(--sea)}
 }
 @media(max-width:800px){.pair{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:540px){
-  main{padding:12px max(12px,env(safe-area-inset-left)) 40px max(12px,env(safe-area-inset-right))}
+  main{padding:12px max(12px,env(safe-area-inset-right)) 40px max(12px,env(safe-area-inset-left))}
   section{padding:14px}
   .kpis{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
   .kpis strong{font-size:1.5rem}
