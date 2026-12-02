@@ -491,3 +491,50 @@ def test_cross_platform_path_notes(capsys):
     assert "APPDATA" in spec["path_note"]
     assert cli.main(["connect", "--client", "claude-desktop"]) == 0
     assert "APPDATA" in capsys.readouterr().out
+
+
+def test_zcode_and_step_code_adapters():
+    zcode = clients.find("zcode")
+    assert zcode.transport == "stdio"
+    assert zcode.config_path == "~/.zcode/cli/config.json"
+    assert zcode.scope == "user"
+    assert zcode.root == ("mcp", "servers")
+    assert zcode.harness_id == "zcode"
+    rendered = clients.render(zcode)["payload"]
+    entry = rendered["mcp"]["servers"]["proofmesh"]
+    assert entry["type"] == "stdio"
+    assert entry["command"] == clients.STDIO_PROXY
+    assert entry["args"] == ["--url", "http://127.0.0.1:8765/mcp"]
+    default_text = _stdio_text(clients.render(zcode, "stdio"), zcode)
+    assert "--token-env" not in default_text and "--token-file" not in default_text
+    custom = _stdio_text(clients.render(zcode, "stdio", token_env="MESH_TOKEN",
+                                        token_file="D:/private/token"), zcode)
+    assert "--token-env" in custom and "MESH_TOKEN" in custom
+    assert "--token-file" in custom and "D:/private/token" in custom
+    with pytest.raises(ValueError, match="stdio"):
+        clients.render(zcode, "remote")
+
+    step = clients.find("step-code")
+    assert step.transport == "command"
+    assert step.config_path == "~/.stepcode/config.toml"
+    assert step.harness_id == "step-code"
+    remote = clients.render(step)["payload"]
+    assert remote[:4] == ["step", "mcp", "add", "proofmesh"]
+    assert "--url" in remote and "http://127.0.0.1:8765/mcp" in remote
+    assert "--bearer-token-env-var" in remote and "PROOFMESH_TOKEN" in remote
+    default_stdio = clients.render(step, "stdio")["payload"]
+    assert clients.STDIO_PROXY in default_stdio
+    assert "--token-env" not in default_stdio and "--token-file" not in default_stdio
+    custom_stdio = clients.render(step, "stdio", token_env="MESH_TOKEN",
+                                  token_file="D:/private/token")["payload"]
+    assert "--token-env" in custom_stdio and "MESH_TOKEN" in custom_stdio
+    assert "--token-file" in custom_stdio and "D:/private/token" in custom_stdio
+
+
+def test_step_code_harness_is_accepted_by_the_server_contract():
+    from proofmesh.attribution import normalize_harness
+
+    assert normalize_harness("Step Code") == "step-code"
+    for bad in ("StepCode", "Step"):
+        with pytest.raises(ValueError):
+            normalize_harness(bad)

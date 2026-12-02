@@ -590,6 +590,39 @@ CLIENTS = (
         note="全局 ~/.comate/mcp.json，项目级 .comate/mcp.json，两份不会自动合并。官方只给 stdio 示例，"
              "远程条目的字段名未文档化，默认走 stdio 代理。",
     ),
+    Client(
+        id="zcode",
+        label="ZCode",
+        docs="https://zcode.z.ai/en/docs/mcp-services",
+        transport="stdio",
+        config_path="~/.zcode/cli/config.json",
+        scope="user",
+        root=("mcp", "servers"),
+        stdio_entry={"type": "stdio", "command": STDIO_PROXY},
+        note="ZCode（智谱 Z.ai；桌面端/Web/CLI 共用配置）用户级 MCP 在 ~/.zcode/cli/config.json 的 "
+             "mcp.servers 下，条目必须声明 type（stdio 用 command/args/env，http/sse 用 url/headers/oauth）。"
+             "官方未说明 HTTP headers 支持环境变量/令牌引用，按令牌不落盘原则默认走 stdio 代理；"
+             "GUI 启动拿不到环境变量时用 --token-file。该文件同时存 Hooks、权限和插件开关，只合并 "
+             "mcp.servers，不要整文件覆盖；工作区级 .zcode/config.json 需先信任。"
+             "改动后新会话生效，已打开任务发 /reload。",
+    ),
+    Client(
+        id="step-code",
+        label="Step Code",
+        docs="https://platform.stepfun.ai/docs/en/step-code/customization/mcp",
+        transport="command",
+        config_path="~/.stepcode/config.toml",
+        scope="user",
+        harness="step-code",
+        argv=("step", "mcp", "add", "proofmesh", "--url", URL,
+              "--bearer-token-env-var", TOKEN),
+        stdio_argv=("step", "mcp", "add", "proofmesh", "--", STDIO_PROXY),
+        note="Step Code（阶跃星辰 StepFun）桌面端与 CLI（step）共用 ~/.stepcode/config.toml 的 "
+             "[mcp_servers.<name>]；只支持 stdio 与 Streamable HTTP（不支持旧 SSE）。"
+             "远程用 step mcp add ... --bearer-token-env-var 让令牌从运行环境读取、不落盘；"
+             "GUI 拿不到 shell 环境变量时用 --mode stdio 与 --token-file。"
+             "工具名形如 proofmesh__claim_next_node；step mcp login 仅用于 OAuth，静态 Bearer 不需要。",
+    ),
 )
 
 _BY_ID = {client.id: client for client in CLIENTS}
