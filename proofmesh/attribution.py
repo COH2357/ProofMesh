@@ -9,6 +9,7 @@ HARNESS_NAMES = frozenset("""
     kiro amazon-q augment-code auggie devin devin-desktop jetbrains-ai jetbrains-air
     junie zed warp tabnine replit-agent factory-droid mistral-vibe pi antigravity
     claude-desktop visual-studio crush amp workbuddy
+    xiaomi-mimo-code omp muse-code openclaw
     hermes-agent swe-agent mini-swe-agent open-interpreter other unknown
 """.split())
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/+\-]{0,95}")
