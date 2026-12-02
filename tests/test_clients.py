@@ -393,10 +393,16 @@ def test_deepseek_harness_and_minimax_code_adapters():
     default_stdio = _stdio_text(clients.render(dsh, "stdio"), dsh)
     assert clients.STDIO_PROXY in default_stdio
     assert "--token-env" not in default_stdio and "--token-file" not in default_stdio
+    # DSH scrubs ambient *TOKEN* names for stdio children, so config.env must
+    # explicitly re-export the selected variable (and only that variable).
+    assert "PROOFMESH_TOKEN: !!js process.env.PROOFMESH_TOKEN" in default_stdio
     custom_stdio = _stdio_text(clients.render(dsh, "stdio", token_env="MESH_TOKEN",
-                                              token_file="D:/private/token"), dsh)
+                                              token_file="D:/private dir/o'brien token"), dsh)
     assert "--token-env" in custom_stdio and "MESH_TOKEN" in custom_stdio
-    assert "--token-file" in custom_stdio and "D:/private/token" in custom_stdio
+    assert "MESH_TOKEN: !!js process.env.MESH_TOKEN" in custom_stdio
+    assert "--token-file" in custom_stdio
+    assert "o''brien token" in custom_stdio  # YAML single-quote escaping
+    assert "D:/private dir/o'brien token" not in custom_stdio.replace("o''brien", "X")
 
 
 def test_new_harness_names_are_accepted_by_the_server_contract():

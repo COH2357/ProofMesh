@@ -330,8 +330,12 @@ CLIENTS = (
             "        args:\n"
             "          - --url\n"
             "          - " + URL + "\n"
+            "        env:\n"
+            "          " + TOKEN + ": !!js process.env." + TOKEN + "\n"
         ),
-        note="DSH 用 Cordis YAML patch 而不是 mcpServers JSON：把整段 insert 合并进 "
+        note="DSH 会清洗 stdio 子进程中名称含 TOKEN 的环境变量，因此 config.env 用 "
+             "!!js 把所选令牌变量显式传回代理（默认 PROOFMESH_TOKEN，自定义 --token-env 同名映射）；"
+             "使用 --token-file 时该映射不参与鉴权。DSH 用 Cordis YAML patch 而不是 mcpServers JSON：把整段 insert 合并进 "
              "~/.dsh/cordis.patch.yml（或 profiles/<name>/cordis.patch.yml）已有顶层数组，"
              "不要覆盖文件。默认走 Streamable HTTP，令牌由 !!js 从 DSH 启动环境的 "
              "PROOFMESH_TOKEN 读取，不落盘；不想配环境变量就用 --mode stdio（令牌文件）。"
