@@ -16,7 +16,7 @@ ProofMesh 让不同时在线的 Codex CLI、Claude Code 和 Cursor 成员接力�
 
 </details>
 
-仓库提供 Python 3.11+ 标准库实现、SQLite 黑板、HTTP 看板、按角色提供的 MCP 工具（Prover 14 个，Planner 和 Admin 默认各 26 个），以及公开玩具定理 `Conjectures.Demo.EvenSumBound` 的完整演示。
+仓库提供 Python 3.11+ 标准库实现、SQLite 黑板、HTTP 看板、按角色提供的 MCP 工具（Prover 14 个，Planner 和 Admin 各 27 个），以及公开玩具定理 `Conjectures.Demo.EvenSumBound` 的完整演示。
 
 一台机器即可兼任房主、Planner 和 Prover。Planner 使用同一 MCP 端点自主证明、拆分 1–8 个子引理、写指导意见、回收租约，以及取回合并证明和鸣谢。可把单人模式或相应团队角色的提示词直接交给 Codex。[五分钟角色指南](docs/ROLE_GUIDES.md)
 
@@ -187,7 +187,7 @@ proofmesh proposals approve "$PROPOSAL_ID" --url "$BASE" --task-id "$TASK_ID"
 
 成员可用 `proofmesh leaderboard --url "$BASE"` 或 `GET /api/leaderboard` 查看全榜。房主可用 `proofmesh leaderboard --db team.sqlite3 --json` 导出，Planner 可调用 MCP 工具 `get_leaderboard`。证明提交、拆分、检查点、失败报告和 Planner 重规划均支持按增量填报 `tokens_used`、`input_tokens`、`output_tokens`。
 
-## v2.0 分布式验证池
+## v2.8 分布式验证池
 
 默认的 `--verifier-mode local` 在 Host 本机编译。选用 `remote` 后，低配公网 Host 只运行 Python、SQLite、调度和静态检查。多位 Planner 和 Prover 继续连接同一 MCP 地址。每台较高配 Linux 节点安装 Lean 4.36.0 和相应项目缓存，通过出站 HTTPS 长轮询领取编译任务，可位于 NAT 或防火墙后。
 

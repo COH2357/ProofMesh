@@ -27,11 +27,11 @@ def service():
     ("S", ["gpt-6.2-astra", "gemini-4-neon", "claude-fable-5-2", "openai/gpt-6.2-astra", "gemini-neon",
            "CODEX/GPT_6.1_SOL-xhigh", "claude-opus-5-5", "claude-fable-5.2", "claude-opus-5.5"]),
     ("A", ["gemini-4-carbon", "gpt-6.1-terra", "gemini-4-hydrogen", "deepseek-v4-pro-max-high"]),
-    ("B", ["kimi-k3.1-pro", "moonshot/k3.1-pro", "deepseek-v4-pro", "claude-opus-5", "deepseek-v4-flash-max"]),
+    ("B", ["kimi-k3.1-pro", "moonshot/k3.1-pro", "deepseek-v4-pro", "claude-opus-5", "deepseek-v4-flash-max", "tencent-hunyuan-hy"]),
     ("C", ["deepseek-flash", "deepseek-v4.1-flash", "big fat fish v4.1-flash", "glm-5.3", "qwen4-max",
            "deepseek-v4.1-flash-free", "deepseek-flash-preview", "qwen3.8-max-high"]),
     ("U", ["gpt-5.4", "o3", "deepseek-r1", "gpt-4o-mini", "unknown", "unlisted-model", "claude-haiku-4-5",
-           "gemini-2.5-flash", "qwen3-max-high", "claude-opus-4.6", "tencent-hunyuan-hy"]),
+           "gemini-2.5-flash", "qwen3-max-high", "claude-opus-4.6"]),
 ])
 def test_catalog_and_fallbacks(tier, models):
     for model in models:
@@ -40,6 +40,7 @@ def test_catalog_and_fallbacks(tier, models):
         assert result["rank"] == "UCBAS".index(tier)
         assert result["benchmark_sources"] == ["FrontierMath v2 (Epoch AI)", "MathArena (ETH Zurich)"]
     assert classify_model("Google/Gemini_Neon-medium")["canonical_model"] == "gemini-4-neon"
+    assert classify_model("tencent-hunyuan-hy")["canonical_model"] == "hy4-preview"
 
 
 def test_host_overrides_cli_and_unknown_distance(tmp_path, monkeypatch, capsys):

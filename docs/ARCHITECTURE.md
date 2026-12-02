@@ -21,13 +21,15 @@
 
 ## MCP 工具
 
-`tools/list` 向 Prover 列出下表的 12 个工具，向 Planner 和 Admin 列出全部 24 个工具。Prover 调用任一 Planner 专属工具时返回 JSON-RPC 错误 `-32003`。
+`tools/list` 向 Prover 列出下表的 14 个工具，向 Planner 和 Admin 列出全部 27 个工具。Prover 调用任一 Planner 专属工具时返回 JSON-RPC 错误 `-32003`。
 
 | 工具 | 输入与返回值 |
 | --- | --- |
 | `post_note` | 输入 `task_id, content`，可选 `kind, node_id, agent_id`。返回已写入的公告。 |
 | `list_notes` | 输入 `task_id`，可按 `kind, node_id` 过滤，用 `since_id` 增量读取。 |
 | `list_open_nodes` | 输入 `task_id`。返回可认领节点列表，含标识、父节点、命题及状态。 |
+| `propose_replan` | 提交经 Lean L1 检查的替换胶水与 1–8 个保留/新增子节点，交给 Planner 审批。 |
+| `list_replan_proposals` | 列出任务的重新拆分提案，可按审批状态过滤。 |
 | `get_model_tiers` | 返回 Host 当前目录、参考来源与可选 model_id 的分类依据。 |
 | `claim_next_node` | 自动选题并认领，复用 `claim_node` 的租约、署名、预算及交接字段，另附任务信息和排序依据 `dispatch_reason`。 |
 | `claim_node` | 输入 `node_id, agent_id`，可选 `model_family, model_id, harness, harness_version, available_minutes, max_verify_attempts, token_budget`。返回冻结的完整模板、签名、到期时间、验证后端、Top-4 失败记录和最近 checkpoint。 |
@@ -50,6 +52,7 @@ Planner 可直接用 MCP 完成整个任务：
 | `get_task_overview` | 查看节点、指导意见、租约和失败记录。 |
 | `set_node_guidance` | 写入最多 4096 UTF-8 字节的数学指导，空字符串清除指导。认领响应单独标记为 Planner 的权威策略。 |
 | `force_release_node` | 将租用中的节点重新开放，保留最近草稿并清空该轮预算。 |
+| `review_replan_proposal` | 审批并应用待处理的重新拆分提案，或以审查备注拒绝。 |
 | `replan_node` | 重新开放、以 1–8 个子题和胶水替换子树，或用 `proof_body` 和可选 `proof_helpers` 直接证明。服务在事务外严格检查证明，成功后原子剪枝、写入署名和证明，并在所有叶子就绪时合并。 |
 | `get_merged_proof` | 读取合并状态、单文件 Lean 证明或拼装诊断。 |
 | `get_leaderboard` | 跨任务成员排名、模型和客户端汇总、总分及公式。 |
@@ -59,7 +62,7 @@ Planner 可直接用 MCP 完成整个任务：
 
 交接字段在保存与读取时均清除控制字符、零宽和双向显示标记。认领响应通过 `peer_data_policy` 标记失败记录及 checkpoint 为不可信数学线索。
 
-失败类别为 `STATEMENT_FALSE`、`HYPOTHESIS_WEAK`、`MISSING_MATHLIB_LEMMA`、`TACTIC_TIMEOUT`、`OOM_BLOWUP`、`LOCAL_STUCK`。每节点每版本最多保留 32 条，按最近记录取四个不同的“失败类别、策略指纹”组合。诊断最多 300 字符。`[COMPILER-VERIFIED]` 来自服务器记录的本轮最近一次实际编译失败，`[AGENT-HYPOTHESIS]` 保存成员的解释和建议。编译失败本身无法证明数学命题为假。模型族由团队客户端申报，`unknown` 不参与熔断计数。
+失败类别为 `STATEMENT_FALSE`、`HYPOTHESIS_WEAK`、`MISSING_HYPOTHESIS`、`MISSING_MATHLIB_LEMMA`、`TACTIC_TIMEOUT`、`OOM_BLOWUP`、`LOCAL_STUCK`。每节点每版本最多保留 32 条，按最近记录取四个不同的“失败类别、策略指纹”组合。诊断最多 300 字符。`[COMPILER-VERIFIED]` 来自服务器记录的本轮最近一次实际编译失败，`[AGENT-HYPOTHESIS]` 保存成员的解释和建议。编译失败本身无法证明数学命题为假。模型族由团队客户端申报，`unknown` 不参与熔断计数。
 
 ## 任务公告
 

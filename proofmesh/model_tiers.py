@@ -32,7 +32,7 @@ _GROUPS = {
 }
 _CATALOG = {name: tier for tier, names in _GROUPS.items() for name in names.split()}
 _ALIASES = {"gemini-neon": "gemini-4-neon", "big-fat-fish-v4.1-flash": "deepseek-v4.1-flash",
-            "k3.1-pro": "kimi-k3.1-pro", "tencent-hunyuan-hy": "hy4std"}
+            "k3.1-pro": "kimi-k3.1-pro", "tencent-hunyuan-hy": "hy4-preview"}
 _RULES = (
     ("S", re.compile(r"^(?:gpt-6\.[12]-astra|gpt-6-astra|gpt-6\.[12]-sol|gemini-4-neon|"
                      r"claude-(?:fable-5-2|mythos-5-2)|claude-opus-5-5)")),
