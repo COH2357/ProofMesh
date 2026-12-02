@@ -282,6 +282,62 @@ CLIENTS = (
              "代理保证令牌不落盘。图形端拿不到 shell 环境变量时可配合 --token-file；"
              "单次工具调用默认超时 180 秒，长时验证可按需在条目中添加 timeoutSeconds。",
     ),
+    Client(
+        id="minimax-code",
+        label="MiniMax Code",
+        docs="https://code.minimax.cn/docs/code/agents/mcp",
+        transport="remote",
+        config_path=".mcp.json",
+        scope="project",
+        root=("mcpServers",),
+        remote_entry={"type": "streamable-http", "url": URL,
+                      "headers": {"Authorization": "Bearer ${" + TOKEN + "}"},
+                      "enabled": True},
+        stdio_entry={"type": "stdio", "command": STDIO_PROXY},
+        note="Desktop、TUI、exec、acp 共用同一 Runtime，读取工作区根 .mcp.json（只读主工作目录，"
+             "不向上搜索）；官方文档确认 command/args/env/url/headers 支持 ${VAR} 与 ${VAR:-default} "
+             "由 Runtime 展开，变量缺失时停用该 server 并报变量名，令牌不落盘。同名条目按 "
+             "ACP session > project > profile(~/.minimax/mcp.json) 整条覆盖。用 /mcp 或 "
+             "mcode mcp list --human 验证。",
+    ),
+    Client(
+        id="deepseek-harness",
+        label="DeepSeek Harness (DSH)",
+        docs="https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/mcp/mcp-client/README.md",
+        transport="remote",
+        harness="deepseek-harness",
+        config_path="~/.dsh/cordis.patch.yml",
+        scope="user",
+        remote_yaml=(
+            "- insert:\n"
+            "    - id: proofmesh\n"
+            "      name: '@deepseek-ai/dsh-mcp-client'\n"
+            "      config:\n"
+            "        serverName: proofmesh\n"
+            "        transport: streamable-http\n"
+            "        url: " + URL + "\n"
+            "        headers:\n"
+            "          Authorization: !!js '`Bearer ${process.env." + TOKEN + "}`'\n"
+        ),
+        stdio_yaml=(
+            "- insert:\n"
+            "    - id: proofmesh\n"
+            "      name: '@deepseek-ai/dsh-mcp-client'\n"
+            "      config:\n"
+            "        serverName: proofmesh\n"
+            "        transport: stdio\n"
+            "        command: " + STDIO_PROXY + "\n"
+            "        args:\n"
+            "          - --url\n"
+            "          - " + URL + "\n"
+        ),
+        note="DSH 用 Cordis YAML patch 而不是 mcpServers JSON：把整段 insert 合并进 "
+             "~/.dsh/cordis.patch.yml（或 profiles/<name>/cordis.patch.yml）已有顶层数组，"
+             "不要覆盖文件。默认走 Streamable HTTP，令牌由 !!js 从 DSH 启动环境的 "
+             "PROOFMESH_TOKEN 读取，不落盘；不想配环境变量就用 --mode stdio（令牌文件）。"
+             "工具名带前缀 mcp__proofmesh__（如 mcp__proofmesh__claim_next_node）。"
+             "0.2.2-rc.5 没有 MCP 设置 GUI，改动后需重启 DSH。",
+    ),
 )
 
 _BY_ID = {client.id: client for client in CLIENTS}
@@ -381,15 +437,19 @@ def _yaml_scalar(value):
 
 def _yaml_stdio(text, url, token_env, token_file):
     text = _substitute(text, url, token_env, token_file)
-    marker = f"      - {url}"
-    if marker not in text:
+    # Match the URL argument at any indentation so deeply nested YAML patches
+    # (for example DSH's Cordis loader) receive the same opt-in flags as a
+    # flat mcpServers block.
+    match = re.search(rf"(?m)^([ \t]*)- {re.escape(url)}$", text)
+    if match is None:
         return text
+    indent = match.group(1)
     extra = ""
     if token_env != DEFAULT_TOKEN_ENV:
-        extra += f"\n      - --token-env\n      - {token_env}"
+        extra += f"\n{indent}- --token-env\n{indent}- {token_env}"
     if token_file:
-        extra += f"\n      - --token-file\n      - {_yaml_scalar(token_file)}"
-    return text.replace(marker, marker + extra, 1)
+        extra += f"\n{indent}- --token-file\n{indent}- {_yaml_scalar(token_file)}"
+    return text[:match.end()] + extra + text[match.end():]
 
 
 def render(client, mode=None, *, url=DEFAULT_URL, token_env=DEFAULT_TOKEN_ENV,

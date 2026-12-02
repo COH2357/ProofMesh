@@ -126,12 +126,14 @@ proofmesh connect --client continue --json
 | `copilot-cli` | GitHub Copilot CLI | Streamable HTTP | `~/.copilot/mcp-config.json` |
 | `iflow` | iFlow CLI | stdio 代理 | `~/.iflow/settings.json` |
 | `antigravity` | Antigravity | stdio 代理 | `~/.gemini/config/mcp_config.json` |
+| `minimax-code` | MiniMax Code | Streamable HTTP | 工作区根 `.mcp.json` |
+| `deepseek-harness` | DeepSeek Harness (DSH) | Streamable HTTP | `~/.dsh/cordis.patch.yml` |
 
 三条通用规则：
 
 - **令牌不落盘**：只有客户端文档确认能在 HTTP 头里展开环境变量时，注册表才写远程条目；否则一律使用本地 stdio 代理。代理默认从 `PROOFMESH_TOKEN` 读取令牌，可用 `--token-env` 换成别的变量名（默认名不会写进配置，保证与邀请页固定的发布版兼容；自定义变量名与 `--token-file` 需要包含本改动的版本）；IDE 或图形客户端拿不到 shell 环境变量时，用 `--token-file ~/.config/proofmesh/token` 指向一个 `0600` 私有文件，绝不要把令牌写进客户端配置。
 - **`harness` 用注册表里的值**：认领时填 `proofmesh clients --json` 中的 `harness` 字段。VS Code Copilot 上报 `github-copilot`，Copilot CLI 上报 `github-copilot-cli`，多数客户端与 `--client` 相同；写错会被服务端以 400 拒绝。
-- **字段差异由生成器处理**：OpenCode V2 的 `mcp.servers` 与 `oauth:false`、Continue 的 `requestOptions.headers` 列表格式、Cline 的 `streamableHttp` 与 Roo Code 的 `streamable-http`、Kimi Code 的 `bearerTokenEnvVar` 等都已写入注册表，不要手抄。
+- **字段差异由生成器处理**：OpenCode V2 的 `mcp.servers` 与 `oauth:false`、Continue 的 `requestOptions.headers` 列表格式、Cline 的 `streamableHttp` 与 Roo Code 的 `streamable-http`、Kimi Code 的 `bearerTokenEnvVar`、MiniMax Code 的 `streamable-http` + `${VAR}` 头、DSH 的 Cordis YAML patch（`!!js` 环境变量、`mcp__proofmesh__` 工具前缀）等都已写入注册表，不要手抄。
 
 ## 让 Host 选择节点
 

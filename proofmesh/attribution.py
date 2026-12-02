@@ -3,7 +3,7 @@
 import re
 
 HARNESS_NAMES = frozenset("""
-    codex claude-code cursor gemini-cli opencode kimi-code minimax-code zcode qwen-code
+    codex deepseek-harness claude-code cursor gemini-cli opencode kimi-code minimax-code zcode qwen-code
     qoder qoder-cn lingma trae codebuddy comate codegeex iflycode github-copilot
     github-copilot-cli windsurf cline roo-code kilo-code continue aider goose openhands
     kiro amazon-q augment-code auggie devin devin-desktop jetbrains-ai jetbrains-air
