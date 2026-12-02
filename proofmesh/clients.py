@@ -1047,9 +1047,10 @@ def render(client, mode=None, *, url=DEFAULT_URL, token_env=DEFAULT_TOKEN_ENV,
                     "payload": [rendered if item == JSON else _substitute(item, url, token_env, token_file)
                                 for item in client.stdio_argv]}
         if client.stdio_args_flag:
+            # Clients such as the Vibe CLI parse "--arg VALUE" as the client's own
+            # option; each proxy argument must be a single "--arg=VALUE" element.
             argv = list(client.stdio_argv)
-            for item in args[1:]:
-                argv += [client.stdio_args_flag, item]
+            argv += [f"{client.stdio_args_flag}={item}" for item in args[1:]]
             return {"kind": "argv", "payload": argv}
         argv = list(client.stdio_argv)
         if argv and argv[-1] == STDIO_PROXY:

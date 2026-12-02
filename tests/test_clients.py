@@ -182,7 +182,9 @@ def _stdio_text(rendered, client):
             tail = argv[argv.index(clients.STDIO_PROXY):]
             flag = getattr(client, "stdio_args_flag", "")
             if flag:
-                tail = [part for part in tail if part != flag]
+                prefix = flag + "="
+                tail = [part[len(prefix):] if part.startswith(prefix) else part
+                        for part in tail if part != flag]
             return " ".join(tail)
         return " ".join(argv)
     if rendered["kind"] == "yaml":
@@ -705,12 +707,17 @@ def test_mistral_vibe_stage2_contracts():
         "vibe", "mcp", "add", "proofmesh",
         "--transport", "stdio", "--command", clients.STDIO_PROXY,
     ]
-    assert default_stdio[8:] == ["--arg", "--url", "--arg", "http://127.0.0.1:8765/mcp"]
+    assert default_stdio[8:] == ["--arg=--url", "--arg=http://127.0.0.1:8765/mcp"]
     text = " ".join(default_stdio)
     assert "--token-env" not in text and "--token-file" not in text
 
     custom = clients.render(client, "stdio", token_env="MESH_TOKEN",
                             token_file="D:/private/token")["payload"]
+    assert custom[8:] == [
+        "--arg=--url", "--arg=http://127.0.0.1:8765/mcp",
+        "--arg=--token-env", "--arg=MESH_TOKEN",
+        "--arg=--token-file", "--arg=D:/private/token",
+    ]
     custom_text = " ".join(custom)
     assert "--token-env" in custom_text and "MESH_TOKEN" in custom_text
     assert "--token-file" in custom_text and "D:/private/token" in custom_text
