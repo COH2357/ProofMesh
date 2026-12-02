@@ -538,3 +538,32 @@ def test_step_code_harness_is_accepted_by_the_server_contract():
     for bad in ("StepCode", "Step"):
         with pytest.raises(ValueError):
             normalize_harness(bad)
+
+
+def test_workbuddy_adapter_contract():
+    client = clients.find("workbuddy")
+    assert client.transport == "stdio"
+    assert client.config_path == "~/.workbuddy/mcp.json"
+    assert client.scope == "user"
+    assert client.harness_id == "workbuddy"
+    rendered = clients.render(client)["payload"]
+    entry = rendered["mcpServers"]["proofmesh"]
+    assert entry["command"] == clients.STDIO_PROXY
+    assert entry["args"] == ["--url", "http://127.0.0.1:8765/mcp"]
+    default_text = _stdio_text(clients.render(client, "stdio"), client)
+    assert "--token-env" not in default_text and "--token-file" not in default_text
+    custom = _stdio_text(clients.render(client, "stdio", token_env="MESH_TOKEN",
+                                        token_file="D:/private/token"), client)
+    assert "--token-env" in custom and "MESH_TOKEN" in custom
+    assert "--token-file" in custom and "D:/private/token" in custom
+    with pytest.raises(ValueError, match="stdio"):
+        clients.render(client, "remote")
+
+
+def test_workbuddy_harness_is_accepted_by_the_server_contract():
+    from proofmesh.attribution import normalize_harness
+
+    assert normalize_harness("WorkBuddy") == "workbuddy"
+    for bad in ("Work Buddy", "WorkBuddy Code"):
+        with pytest.raises(ValueError):
+            normalize_harness(bad)
