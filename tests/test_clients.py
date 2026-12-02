@@ -538,3 +538,14 @@ def test_step_code_harness_is_accepted_by_the_server_contract():
     for bad in ("StepCode", "Step"):
         with pytest.raises(ValueError):
             normalize_harness(bad)
+
+
+def test_codex_label_covers_chatgpt_desktop_and_codex_cli():
+    codex = clients.find("codex")
+    assert codex.harness_id == "codex"
+    assert "ChatGPT" in codex.label and "Codex" in codex.label
+    assert "config.toml" in codex.note
+    assert codex.transport == "command"
+    remote = clients.render(codex)["payload"]
+    assert remote[:4] == ["codex", "mcp", "add", "proofmesh"]
+    assert "--bearer-token-env-var" in remote and "PROOFMESH_TOKEN" in remote
