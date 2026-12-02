@@ -667,3 +667,16 @@ def test_stage1_remote_shapes():
     v1 = clients.render(clients.find("opencode-v1"))["payload"]["mcp"]["proofmesh"]
     assert v1["type"] == "local" and v1["enabled"] is True
     assert v1["command"][:3] == [clients.STDIO_PROXY, "--url", "http://127.0.0.1:8765/mcp"]
+
+
+def test_openclaw_requires_uppercase_remote_token_env():
+    client = clients.find("openclaw")
+    assert client.token_env_upper is True
+    default = clients.render(client, "remote")["payload"]
+    assert "Bearer ${PROOFMESH_TOKEN}" in json.dumps(default, ensure_ascii=False)
+    custom = clients.render(client, "remote", token_env="MESH_TOKEN")["payload"]
+    assert "Bearer ${MESH_TOKEN}" in json.dumps(custom, ensure_ascii=False)
+    with pytest.raises(ValueError, match="uppercase"):
+        clients.render(client, "remote", token_env="mesh_token")
+    # stdio mode still accepts lower-case variable names (the local proxy reads them)
+    clients.render(client, "stdio", token_env="mesh_token")

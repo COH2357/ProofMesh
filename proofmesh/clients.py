@@ -54,6 +54,7 @@ class Client:
     argv: tuple[str, ...] | None = None
     stdio_argv: tuple[str, ...] | None = None
     note: str = ""
+    token_env_upper: bool = False
 
     @property
     def harness_id(self):
@@ -479,6 +480,7 @@ CLIENTS = (
         docs="https://docs.openclaw.ai/gateway/config-extensions",
         transport="remote",
         harness="openclaw",
+        token_env_upper=True,
         config_path="~/.openclaw/openclaw.json",
         path_note="Windows: %USERPROFILE%\\.openclaw\\openclaw.json（E1）；JSON5，支持注释/尾逗号",
         scope="user",
@@ -999,6 +1001,9 @@ def render(client, mode=None, *, url=DEFAULT_URL, token_env=DEFAULT_TOKEN_ENV,
     if mode == "remote" and token_file:
         raise ValueError(f"{client.id} reads its token from an environment variable over remote HTTP; "
                          f"use --mode stdio for a private token file or --token-env")
+    if mode == "remote" and client.token_env_upper and token_env != token_env.upper():
+        raise ValueError(f"{client.id} expands only uppercase environment variable names; "
+                         f"use --token-env with an uppercase name (for example MESH_TOKEN)")
 
     if client.argv is not None and mode == "remote":
         argv = [_substitute(item, url, token_env, token_file) for item in client.argv]
