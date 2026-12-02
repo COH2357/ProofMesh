@@ -66,12 +66,15 @@ class Client:
 CLIENTS = (
     Client(
         id="codex",
-        label="Codex CLI",
+        label="ChatGPT 客户端 / Codex CLI",
         docs="https://developers.openai.com/codex/mcp/",
         transport="command",
         argv=("codex", "mcp", "add", "proofmesh", "--url", URL, "--bearer-token-env-var", TOKEN),
         stdio_argv=("codex", "mcp", "add", "proofmesh", "--", STDIO_PROXY),
-        note="默认直接连 Streamable HTTP，令牌由 --bearer-token-env-var 指定的环境变量提供。",
+        note="默认直接连 Streamable HTTP，令牌由 --bearer-token-env-var 指定的环境变量提供。"
+             "ChatGPT 桌面应用、Codex CLI 与 IDE 扩展共用同一份 ~/.codex/config.toml"
+             "（官方文档：三者在同一 Codex 主机上共用 MCP 配置），用任一客户端写入后其余无需重复配置；"
+             "但所选环境变量必须在各客户端自己的启动环境中存在。",
     ),
     Client(
         id="claude-code",
