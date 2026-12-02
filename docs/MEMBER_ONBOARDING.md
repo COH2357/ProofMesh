@@ -134,6 +134,7 @@ proofmesh connect --client continue --json
 | `copilot-cli` | GitHub Copilot CLI | Streamable HTTP | `~/.copilot/mcp-config.json` |
 | `vscode-copilot` | VS Code + GitHub Copilot | Streamable HTTP | `.vscode/mcp.json` |
 | `visual-studio` | Visual Studio + Copilot | stdio 代理 | `.mcp.json` |
+| `mistral-vibe` | Mistral Vibe | 命令行 | `~/.vibe/config.toml` |
 | `muse-code` | Muse Code | Streamable HTTP | `~/.config/muse/settings.json` |
 | `openclaw` | OpenClaw | Streamable HTTP | `~/.openclaw/openclaw.json`（JSON5） |
 | `amazon-q` | Amazon Q Developer CLI | stdio 代理 | `~/.aws/amazonq/mcp.json` |

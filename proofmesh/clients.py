@@ -53,6 +53,7 @@ class Client:
     stdio_yaml: str | None = None
     argv: tuple[str, ...] | None = None
     stdio_argv: tuple[str, ...] | None = None
+    stdio_args_flag: str = ""
     note: str = ""
     token_env_upper: bool = False
 
@@ -452,6 +453,30 @@ CLIENTS = (
         note="用户级 %USERPROFILE%\\.mcp.json，解决方案级 <SOLUTIONDIR>\\.mcp.json，顶层键是 servers。"
              "请求头用的是 inputs/promptString 而不是环境变量，默认走 stdio 代理；新服务器的工具默认禁用，"
              "需在 chat 的 Tools 里开启。",
+    ),
+    Client(
+        id="mistral-vibe",
+        label="Mistral Vibe",
+        docs="https://docs.mistral.ai/vibe/code/cli/mcp-servers",
+        transport="command",
+        config_path="~/.vibe/config.toml",
+        scope="user",
+        argv=("vibe", "mcp", "add", "proofmesh",
+              "--transport", "streamable-http",
+              "--url", URL,
+              "--api-key-env", TOKEN),
+        stdio_argv=("vibe", "mcp", "add", "proofmesh",
+                    "--transport", "stdio",
+                    "--command", STDIO_PROXY),
+        stdio_args_flag="--arg",
+        note="Mistral Vibe（Mistral AI；Vibe Code CLI）用户级 MCP 在 ~/.vibe/config.toml 的 "
+             "[[mcp_servers]]（也可 vibe mcp add 写入，或项目级 .vibe/config.toml，需项目已信任）。"
+             "支持 http/streamable-http/stdio 三种 transport；[mcp_servers.auth] type=static 用 "
+             "api_key_env 从环境变量取令牌（默认 header Authorization、格式 'Bearer {token}'），"
+             "令牌不落盘；OAuth 令牌存 OS keyring。注册表默认用 CLI 远程注册"
+             "（--api-key-env PROOFMESH_TOKEN）；GUI/非 shell 场景可 --mode stdio 走代理并用 "
+             "--token-env/--token-file。管理员可 enable_mcp=false 全局禁用 MCP；改完 /mcp 或 "
+             "/mcp status 验证。",
     ),
     Client(
         id="muse-code",
@@ -1021,6 +1046,11 @@ def render(client, mode=None, *, url=DEFAULT_URL, token_env=DEFAULT_TOKEN_ENV,
             return {"kind": "argv",
                     "payload": [rendered if item == JSON else _substitute(item, url, token_env, token_file)
                                 for item in client.stdio_argv]}
+        if client.stdio_args_flag:
+            argv = list(client.stdio_argv)
+            for item in args[1:]:
+                argv += [client.stdio_args_flag, item]
+            return {"kind": "argv", "payload": argv}
         argv = list(client.stdio_argv)
         if argv and argv[-1] == STDIO_PROXY:
             argv = argv[:-1] + args

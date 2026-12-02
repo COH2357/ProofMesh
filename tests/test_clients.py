@@ -179,7 +179,11 @@ def _stdio_text(rendered, client):
                 return " ".join(json.loads(item).get("args") or [])
         argv = rendered["payload"]
         if clients.STDIO_PROXY in argv:
-            return " ".join(argv[argv.index(clients.STDIO_PROXY):])
+            tail = argv[argv.index(clients.STDIO_PROXY):]
+            flag = getattr(client, "stdio_args_flag", "")
+            if flag:
+                tail = [part for part in tail if part != flag]
+            return " ".join(tail)
         return " ".join(argv)
     if rendered["kind"] == "yaml":
         return rendered["payload"]
@@ -680,3 +684,33 @@ def test_openclaw_requires_uppercase_remote_token_env():
         clients.render(client, "remote", token_env="mesh_token")
     # stdio mode still accepts lower-case variable names (the local proxy reads them)
     clients.render(client, "stdio", token_env="mesh_token")
+
+
+def test_mistral_vibe_stage2_contracts():
+    client = clients.find("mistral-vibe")
+    assert client.transport == "command"
+    assert client.config_path == "~/.vibe/config.toml"
+    assert client.harness_id == "mistral-vibe"
+    assert client.stdio_args_flag == "--arg"
+
+    remote = clients.render(client)["payload"]
+    assert remote == [
+        "vibe", "mcp", "add", "proofmesh",
+        "--transport", "streamable-http",
+        "--url", "http://127.0.0.1:8765/mcp",
+        "--api-key-env", "PROOFMESH_TOKEN",
+    ]
+    default_stdio = clients.render(client, "stdio")["payload"]
+    assert default_stdio[:8] == [
+        "vibe", "mcp", "add", "proofmesh",
+        "--transport", "stdio", "--command", clients.STDIO_PROXY,
+    ]
+    assert default_stdio[8:] == ["--arg", "--url", "--arg", "http://127.0.0.1:8765/mcp"]
+    text = " ".join(default_stdio)
+    assert "--token-env" not in text and "--token-file" not in text
+
+    custom = clients.render(client, "stdio", token_env="MESH_TOKEN",
+                            token_file="D:/private/token")["payload"]
+    custom_text = " ".join(custom)
+    assert "--token-env" in custom_text and "MESH_TOKEN" in custom_text
+    assert "--token-file" in custom_text and "D:/private/token" in custom_text
