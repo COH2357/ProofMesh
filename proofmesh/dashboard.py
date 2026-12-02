@@ -5,10 +5,10 @@ import json
 from . import clients as client_adapters
 
 PAGE = r"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f2f5f1">
 <title>ProofMesh · 协作黑板</title>
 <style>
-:root{color-scheme:light;--ink:#182f30;--muted:#526b65;--sea:#106352;--edge:#cad8d1}
+:root{color-scheme:light;--ink:#182f30;--muted:#526b65;--sea:#106352;--edge:#cad8d1}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 *{box-sizing:border-box}body{margin:0;background:#f2f5f1;color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
 main{max-width:1080px;margin:auto;padding:24px 18px 48px}header,form,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.heading{justify-content:space-between}h1,h2,p{margin:0}h1{font-size:1.9rem;letter-spacing:-.04em}h2{font-size:1.08rem}
@@ -22,11 +22,11 @@ article{margin-top:10px;padding:10px 14px;border:1px solid var(--edge);border-in
 .badge{font:12px/1.7 ui-monospace,monospace;color:#35564e;background:#edf3ef;padding:1px 7px;border-radius:4px}
 .alert{color:#7c3405;background:#ffebbd}.verified{color:#075239;background:#d9f3e4}
 #counts,.progress{margin-top:12px}.progress{color:var(--muted)}progress{accent-color:var(--sea);width:min(260px,100%)}
-.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;font:14px/1.5 ui-monospace,monospace}
+.table-wrap{overflow:auto;-webkit-overflow-scrolling:touch;max-width:100%}table{border-collapse:collapse;width:100%;font:14px/1.5 ui-monospace,monospace}
 td,th{text-align:left;padding:8px;border-bottom:1px solid var(--edge)}th{color:var(--muted)}summary{cursor:pointer}
 output{display:block;color:#873a20}.note{color:var(--muted)}[hidden]{display:none!important}
 main{max-width:1280px}header{padding:12px 0 20px}header h1{color:#123e35}.badge:empty{display:none}
-nav{display:flex;gap:8px;margin:16px 0 24px;border-bottom:1px solid var(--edge);overflow:auto}
+nav{display:flex;gap:8px;margin:16px 0 24px;border-bottom:1px solid var(--edge);overflow:auto;position:sticky;top:0;z-index:20;background:#f2f5f1;padding-top:4px}#live,#workbench,#invite{scroll-margin-top:60px}
 nav a{white-space:nowrap;text-decoration:none;color:var(--muted);font-weight:600;padding:9px 12px;border-bottom:3px solid transparent}
 nav a[aria-current]{color:var(--sea);border-color:var(--sea)}
 .kpis,.task-grid,.invite-fields,.pair{display:grid;gap:12px}
@@ -42,8 +42,38 @@ nav a[aria-current]{color:var(--sea);border-color:var(--sea)}
 #invite pre{background:#f5f8f6;padding:12px}output:not(:empty){margin:8px 0}
 #note-form{display:grid;gap:8px;margin-top:16px}#note-form button{justify-self:start}
 #note-content{display:block;width:100%;font:inherit;border:1px solid var(--edge);border-radius:4px;padding:8px}
+@media(max-width:900px){
+  .table-wrap table{min-width:680px}
+  td,th{white-space:nowrap}
+}
 @media(max-width:800px){.pair{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:540px){main{padding:12px}.kpis{grid-template-columns:1fr}section{padding:14px}nav{gap:0}nav a{padding:9px 6px}}
+@media(max-width:540px){
+  main{padding:12px max(12px,env(safe-area-inset-left)) 40px max(12px,env(safe-area-inset-right))}
+  section{padding:14px}
+  .kpis{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+  .kpis strong{font-size:1.5rem}
+  h1{font-size:1.6rem}
+  nav{gap:0}
+  nav a{padding:11px 8px;min-height:42px;display:flex;align-items:center}
+}
+@media(max-width:380px){
+  main{padding:10px}
+  section{padding:12px}
+  h1{font-size:1.45rem}
+  table{font-size:13px}
+  td,th{padding:7px}
+}
+@media (hover:none),(pointer:coarse){
+  button,input,select,summary{min-height:40px}
+  button{padding:8px 12px}
+}
+@media (max-height:480px) and (orientation:landscape){
+  header{padding:8px 0}
+  nav{margin:8px 0 16px}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
 </style></head><body><main>
 <section id="update-banner" role="status" hidden><span id="update-message"></span>
   <button type="button" id="reload-page">立即刷新</button></section>

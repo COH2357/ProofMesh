@@ -241,3 +241,13 @@ def test_chromium_tabs_and_safe_invites(svc, monkeypatch):
         subprocess.run([node, str(Path(__file__).with_name("browser_observatory.cjs"))],
                        input=json.dumps(dict(base=base, credential=keys["ops"], member=member, binary=str(binary), lean=bool(lean_bin))),
                        text=True, check=True, timeout=60)
+
+def test_dashboard_responsive_contract():
+    from proofmesh.dashboard import PAGE
+
+    assert 'viewport-fit=cover' in PAGE
+    assert 'position:sticky' in PAGE
+    assert '@media(max-width:900px)' in PAGE
+    assert 'min-width:680px' in PAGE
+    assert 'prefers-reduced-motion' in PAGE
+    assert '-webkit-overflow-scrolling:touch' in PAGE
