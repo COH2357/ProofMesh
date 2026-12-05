@@ -23,8 +23,8 @@ from .usage_adapters import (ADAPTERS, REPORTING_TOOLS, TOKEN_ARGUMENTS, cached_
                              canonical_usage_target, claim_from_response, claim_identity,
                              confirm_submission, default_state_path, discard_submission, is_confirmed,
                              load_state, make_adapter, merge_latest_state, prepare_arguments,
-                             recover_child_claim, remember_submission, save_state,
-                             select_latest_snapshot, submission_identity, submission_keys)
+                             remember_submission, save_state, select_latest_snapshot,
+                             submission_identity, submission_keys)
 from .verifier import Verifier
 
 BUDGETED_TOOLS = ("claim_next_node", "claim_node", "renew_lease", "verify_draft", "submit_proof", "submit_refinement",
@@ -362,7 +362,7 @@ def main():
                                 if pending_usage is not None:
                                     keys.extend(pending_usage.keys)
                                 keys.extend(selected_snapshot_keys)
-                                if not keys:
+                                if not keys and not tokens_supplied:
                                     keys.extend(submission_keys(usage_state, usage_key))
                                 keys = tuple(dict.fromkeys(keys))
                                 # The successful request may have carried explicit or
@@ -390,16 +390,14 @@ def main():
                                         and usage_claim.node_id == claim.node_id
                                         and usage_claim.lease_epoch == claim.lease_epoch)
                                 if not same:
-                                    recovered = (recover_child_claim(usage_claim, claim)
-                                                 if tool_name == "submit_skeleton" else None)
-                                    if recovered is not None:
-                                        usage_claim = recovered
-                                    else:
-                                        if tool_name == "submit_skeleton" and usage_claim is None:
-                                            # A replay after restart: the original child start
-                                            # is gone, so do not report only the post-replay slice.
-                                            usage_unrecovered_claims.add(claim_identity(claim))
-                                        usage_claim = claim
+                                    if (tool_name == "submit_skeleton"
+                                            and (usage_claim is None or snapshot_preexisting)):
+                                        # The Host does not expose the child's own full TTL,
+                                        # so a replayed/lost first response cannot be told
+                                        # apart from a fresh child. Skip auto reporting rather
+                                        # than report a partial or wrongly-attributed window.
+                                        usage_unrecovered_claims.add(claim_identity(claim))
+                                    usage_claim = claim
                 except (OSError, ValueError, URLError, sqlite3.Error, IncompleteRead) as exc:
                     print(f"Proxy error: {exc}", file=sys.stderr)
                     detail = ("Incomplete HTTP response; request outcome unknown" if isinstance(exc, IncompleteRead)

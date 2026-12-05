@@ -14,8 +14,8 @@ from proofmesh.service import ProofMeshService
 from proofmesh.usage_adapters import (ClaimWindow, UsageDelta, WorkBuddyAdapter, cached_arguments,
                                       canonical_usage_target, claim_from_response, claim_identity,
                                       confirm_submission, discard_submission, is_confirmed, load_state,
-                                      prepare_arguments, recover_child_claim, remember_submission,
-                                      save_state, select_latest_snapshot, state_key, submission_identity,
+                                      prepare_arguments, remember_submission, save_state,
+                                      select_latest_snapshot, state_key, submission_identity,
                                       submission_keys)
 from proofmesh.verifier import Verifier
 
@@ -480,16 +480,7 @@ def test_injection_allows_omitted_instance_agent_but_not_a_different_one():
 def test_canonical_usage_target_normalizes_paths_and_urls(tmp_path):
     target = Path("proofmesh-test.sqlite3").resolve()
     assert canonical_usage_target(db="proofmesh-test.sqlite3") == canonical_usage_target(db=target)
-    a = canonical_usage_target(url="HTTP://Example.COM:80/mcp/")
-    b = canonical_usage_target(url="http://example.com/mcp")
+    a = canonical_usage_target(url="HTTP://Example.COM:80/mcp/?x=1")
+    b = canonical_usage_target(url="http://example.com/mcp?x=1")
     assert a == b
-
-
-def test_recover_child_claim_uses_host_expiry():
-    now = time.time()
-    parent = ClaimWindow("alice", "root", 1, claimed_at=now - 200, expires_at=now - 100, ttl_seconds=100)
-    replay = ClaimWindow("alice", "child", 1, claimed_at=now, expires_at=now + 40, ttl_seconds=40)
-    recovered = recover_child_claim(parent, replay)
-    assert recovered is not None and abs(recovered.claimed_at - (now - 60)) < 2
-    fresh = ClaimWindow("alice", "child", 1, claimed_at=now, expires_at=now + 100, ttl_seconds=100)
-    assert recover_child_claim(parent, fresh) is None
+    assert canonical_usage_target(url="http://example.com/mcp?x=1") != canonical_usage_target(url="http://example.com/mcp?x=2")

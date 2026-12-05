@@ -81,7 +81,7 @@ def canonical_usage_target(db=None, url=None):
         default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
         netloc = host if port is None or default else f"{host}:{port}"
         path = parts.path.rstrip("/") or "/"
-        return "url:" + urlunsplit((scheme, netloc, path, "", ""))
+        return "url:" + urlunsplit((scheme, netloc, path, parts.query, ""))
     return ""
 
 
@@ -588,28 +588,6 @@ def claim_from_response(name, arguments, response):
         ttl_seconds = expires_at - now
     return ClaimWindow(agent_id=agent_id, node_id=node_id, lease_epoch=epoch, claimed_at=now,
                        expires_at=expires_at, ttl_seconds=ttl_seconds)
-
-
-def recover_child_claim(parent, child):
-    """Recover a kept child's collection start from its Host lease expiry.
-
-    A first successful kept_claim is created around response time; a replayed
-    kept_claim has an expiry that is already short of a full lease. Using the
-    parent's observed lease TTL estimates the original creation instant without
-    needing a persisted child window.
-    """
-    if not isinstance(parent, ClaimWindow) or not isinstance(child, ClaimWindow):
-        return None
-    ttl = parent.ttl_seconds or child.ttl_seconds
-    if not child.expires_at or not ttl:
-        return None
-    start = child.expires_at - ttl
-    start = max(start, parent.claimed_at)
-    if child.claimed_at - start <= 1.0:
-        return None
-    return ClaimWindow(agent_id=child.agent_id, node_id=child.node_id,
-                       lease_epoch=child.lease_epoch, claimed_at=start,
-                       expires_at=child.expires_at, ttl_seconds=ttl)
 
 
 def prepare_arguments(adapter, claim, arguments, seen, now=None):
