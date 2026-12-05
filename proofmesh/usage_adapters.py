@@ -47,8 +47,6 @@ class ClaimWindow:
     node_id: str
     lease_epoch: int
     claimed_at: float
-    expires_at: float | None = None
-    ttl_seconds: float | None = None
 
 
 @dataclass
@@ -578,16 +576,7 @@ def claim_from_response(name, arguments, response):
         agent_id = ""
     if not isinstance(node_id, str) or type(epoch) is not int:
         return None
-    now = time.time()
-    expires_at = data.get("lease_expires_at")
-    if type(expires_at) not in (int, float) or expires_at <= now:
-        expires_at = None
-        ttl_seconds = None
-    else:
-        expires_at = float(expires_at)
-        ttl_seconds = expires_at - now
-    return ClaimWindow(agent_id=agent_id, node_id=node_id, lease_epoch=epoch, claimed_at=now,
-                       expires_at=expires_at, ttl_seconds=ttl_seconds)
+    return ClaimWindow(agent_id=agent_id, node_id=node_id, lease_epoch=epoch, claimed_at=time.time())
 
 
 def prepare_arguments(adapter, claim, arguments, seen, now=None):
