@@ -358,10 +358,10 @@ def test_join_and_invite_prompts_mention_token_reporting():
     assert '上次成功上报' in prompt
     assert '不要每次从 claim 重新计算' in prompt
     assert 'publish_exploration' in prompt and '只填 tokens_used' in prompt
-    assert 'Host 的预算/租约行为以服务端返回为准' in prompt
+    assert 'Token 预算已暂停' in prompt
     assert '不要为通过校验而少报' in prompt and 'category="blocked"' not in prompt
     assert 'Token 用量' in JOIN_PROMPT
     assert '普通提交/检查点首次按 claim' in PAGE and '不要为通过校验而少报' in PAGE
-    assert 'Host 的预算/租约行为以服务端返回为准' in PAGE
+    assert 'Token 预算已暂停' in PAGE
     assert '若代理已自动附带，不要重复填写' in PAGE
     assert '读不到留空，不要估算' in PAGE

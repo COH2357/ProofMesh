@@ -55,7 +55,7 @@ JOIN_PROMPT = """请用我发来的 ProofMesh 邀请链接帮我加入团队。�
 • DeepSeek Flash 或其他 C/U 档模型作为 Prover 接不到完整命题是正常的。等 S/A/B 档模型通过 submit_skeleton 提交骨架后，再认领开放的骨架孔补全。
 • __VERIFIER_GUIDANCE__
 
-【Token 用量（可选，能读到就填）】提交或交接时，如果当前运行环境或 MCP 代理已经直接给出本轮真实用量，请按工具声明的字段填报：普通提交/检查点可用 input_tokens、output_tokens、tokens_used；探索交接 publish_exploration(category="handoff") 只填 tokens_used。Token 用量仅用于贡献统计；Host 的预算/租约行为以服务端返回为准。能读到真实用量就如实填写，读不到留空，不要估算，也不要为通过校验而少报、省略或改写实际用量。首次按 claim→本次提交的增量；同一租约内后续只填自上次成功上报后新增的用量，不要每次从 claim 重新计算。读不到就留空，不要估算或编造。若代理已自动附带这些字段，不要重复填写。
+【Token 用量（可选，能读到就填）】提交或交接时，如果当前运行环境或 MCP 代理已经直接给出本轮真实用量，请按工具声明的字段填报：普通提交/检查点可用 input_tokens、output_tokens、tokens_used；探索交接 publish_exploration(category="handoff") 只填 tokens_used。Token 预算已暂停，用量仅用于贡献统计，不会阻止保存进展、交接或认领。能读到真实用量就如实填写，读不到留空，不要估算，也不要为通过校验而少报、省略或改写实际用量。首次按 claim→本次提交的增量；同一租约内后续只填自上次成功上报后新增的用量，不要每次从 claim 重新计算。读不到就留空，不要估算或编造。若代理已自动附带这些字段，不要重复填写。
 
 若只有复制的提示词，使用开头的 ProofMesh Host 作为 BASE；若有原始邀请 URL，去掉查询和片段，再去掉路径末尾的 /join（旧邀请链接为 /live），所得地址记为 BASE。保留整个部署前缀，例如 https://host.example/team/join 对应 https://host.example/team。下文接口均拼接到 BASE。
 
@@ -1936,7 +1936,7 @@ function buildInvite() {
     if (participant) lines.push('- 模型与客户端：model_id=' + model + '，harness=' + (spec ? spec.harness : client));
     if (participant && task) lines.push('- 指定任务 ID：' + task);
     if (participant) lines.push('', '只使用已注册的 ProofMesh MCP 工具。工具缺失或认证失败时，请成员在本机审核接入设置。PROOFMESH_TOKEN 由成员管理。');
-      if (participant) lines.push('', '【Token 用量（可选）】普通提交/检查点首次按 claim→本次提交的增量，后续只报自上次成功上报后新增；探索交接 publish_exploration(category="handoff") 只填 tokens_used；Token 用量仅用于贡献统计；Host 的预算/租约行为以服务端返回为准。能读到真实用量就如实填写，读不到留空，不要估算，也不要为通过校验而少报、省略或改写。若代理已自动附带，不要重复填写。');
+      if (participant) lines.push('', '【Token 用量（可选）】普通提交/检查点首次按 claim→本次提交的增量，后续只报自上次成功上报后新增；探索交接 publish_exploration(category="handoff") 只填 tokens_used；Token 预算已暂停，用量仅用于贡献统计，不会阻止保存进展、交接或认领。能读到真实用量就如实填写，读不到留空，不要估算，也不要为通过校验而少报、省略或改写。若代理已自动附带，不要重复填写。');
     if (researcher) {
       lines.push('', '【Researcher 探索工作流】',
         '先查看当前 MCP 工具目录。有 claim_next_exploration 时，用 list_exploration() 查看已开启课题，用 list_exploration(task_id=...) 阅读工单目标版本、方向和预算。以 Host 认领回执判断是否有可做工作。',
