@@ -78,7 +78,7 @@ def test_second_distinct_failure_escalates(tmp_path):
             for _ in range(2):
                 assert not fail(service, "gpt-5.4", "LOCAL_STUCK", "same idea")["escalated"]
             assert fail(service, "kimi-k3.1-pro", "OOM_BLOWUP", "other idea", member="peer2") == dict(
-                status="OPEN", escalated=True, difficulty="hard", min_tier=minimum or "A",
+                status="OPEN", escalated=True, difficulty="hard", min_tier="A",
                 replan_triggered=False, replan_reason=None)
             [node] = service.get_task_overview("tree")["nodes"]
             assert node["preferred_tier"] == "S"

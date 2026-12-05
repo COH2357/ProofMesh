@@ -10,7 +10,7 @@ from .attribution import canonical_member, infer_model_family, normalize_model_i
 from .certificates import ELIGIBLE_CERTIFICATES
 from .instances import check_instance_lease, recent_handoffs
 from .invites import VERIFIER_ROLES, string
-from .model_tiers import TIER_RANKS, canonical_model_name, classify_model
+from .model_tiers import SKELETON_ONLY_TIERS, TIER_RANKS, canonical_model_name, classify_model
 from .service import agent_identifier, authenticated_as, can_manage_task, replan_target_available, required, task_identifier
 from .verifier_pool import BASE_KINDS, WORKER_LEASE_COUNT, claim_filters, eligible_jobs
 
@@ -33,14 +33,14 @@ def _research(service, conn, member, task_id, now):
     candidates = []
     for (work_id,) in service._open_orders(conn, member, task_id):
         try:
-            row, _, _, budget = service._order_terms(conn, work_id, member)
+            row, _, _ = service._order_terms(conn, work_id, member)
         except exploration.OperatorResearchLimit:
             return []
         except exploration.UnavailableOrder:
             continue
         active = conn.execute("SELECT COUNT(*)" + exploration.ACTIVE_LEASES + " AND w.node_id=:node",
                               dict(node=row["node_id"], now=now)).fetchone()[0]
-        candidates.append(dict(work_id=str(work_id), active_on_node=active, token_budget=budget))
+        candidates.append(dict(work_id=str(work_id), active_on_node=active, token_budget=None))
     return candidates
 
 
@@ -162,7 +162,8 @@ def capture(service, static_identities, task_id, role, sessions):
                 grants = _membership(conn, static_identities, member) if instance is None else ({'prover'} if role == 'prover' else set())
                 if grants.intersection(exploration.PARTICIPANT_ROLES):
                     if role == 'researcher':
-                        item['candidates'] = _research(service, conn, member, task_id, now)
+                        if tier not in SKELETON_ONLY_TIERS:
+                            item['candidates'] = _research(service, conn, member, task_id, now)
                     elif role == 'prover':
                         item['candidates'] = _prover(service, conn, member, session, model, task_id, now, instance)
                     elif grants & {'planner', 'admin'}:

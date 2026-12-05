@@ -117,7 +117,7 @@ def activate(conn, service, key, gap, owner):
         # Older gateways recorded creation and open orders but not explicit selection.
         return (selected is not None or task["gateway_created"] or conn.execute(
             f"""SELECT 1 FROM explorations w WHERE w.task_id=? AND {exploration.GATEWAY_ORDER}
-                AND w.status IN ('OPEN','LEASED') LIMIT 1""", (key,)).fetchone() is not None)
+                AND w.status IN ('OPEN','LEASED','BUDGET_EXHAUSTED') LIMIT 1""", (key,)).fetchone() is not None)
     if task is None:
         imports = modules(gap["imports"], gap["module_name"], gap["imports"])
         service._validate_planners(conn, [owner])
@@ -259,7 +259,7 @@ def pause_unselected(conn, selected):
         if row["status"] == "ACTIVE":
             conn.execute("UPDATE tasks SET status=? WHERE task_id=?", (STANDBY, key))
     for row in conn.execute(f"""SELECT w.* FROM explorations w WHERE {exploration.GATEWAY_ORDER}
-            AND w.status IN ('OPEN','LEASED')""").fetchall():
+            AND w.status IN ('OPEN','LEASED','BUDGET_EXHAUSTED')""").fetchall():
         if row["task_id"] not in selected:
             exploration.finish_lease(conn, row)
             conn.execute("UPDATE explorations SET status='FOCUS_PAUSED',expires_at=? WHERE work_id=?",

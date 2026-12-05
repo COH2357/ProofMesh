@@ -5,7 +5,7 @@ import re
 import time
 
 from .admin import GITHUB_LOGIN
-from .service import GOLDBACH_GAP_ID as GAP
+from .service import CATALOGUE_PAUSE_TAG, GOLDBACH_GAP_ID as GAP
 
 GATEWAY_STATES = {"claiming", "claimed", "submitting", "submitted", "checking", "kernel_verified",
                   "accepted", "rejected", "expired", "released", "error", "blocked"}
@@ -23,7 +23,7 @@ def gateway_snapshot(settings, task_id=None, *, submit_format=None):
                 GROUP BY t.task_id ORDER BY (t.merged_source IS NOT NULL) DESC,t.task_id""")
             return {**result, "candidates": [row[0] for row in rows]}
         task = conn.execute("""SELECT t.task_id,t.backend,t.frozen_statement,t.shared_prelude,t.module_name,t.imports,
-                t.merge_version,t.status,t.dispatch_enabled,n.node_id AS root,
+                t.merge_version,t.status,t.dispatch_enabled,t.tags,n.node_id AS root,
                 EXISTS(SELECT 1 FROM nodes p WHERE p.task_id=t.task_id
                        AND p.status IN ('DECOMPOSED','VERIFIED') AND
                        (SELECT v.backend='lean' AND v.compiler_checked AND v.ok FROM verifications v
@@ -41,6 +41,7 @@ def gateway_snapshot(settings, task_id=None, *, submit_format=None):
     if task is None:
         raise KeyError(task_id)
     task = dict(task)
+    task["catalogue_paused"] = CATALOGUE_PAUSE_TAG in json.loads(task.pop("tags"))
     if result["submit_format"] == "kproof" and not (settings.certificates_enabled and task["certificate_ready"]):
         task["source"] = None
     return {**result, **task, "imports": json.loads(task["imports"])}

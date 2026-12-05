@@ -13,8 +13,8 @@ from urllib.error import URLError
 
 import pytest
 
-from proofmesh import cli, goldbach, verifier as compiler, worker as worker_module
-from proofmesh.admission import PROBES, digest
+from proofmesh import cli, goldbach, verifier as compiler, verifier_environment, worker as worker_module
+from proofmesh.admission import AdmissionPolicy, PROBES, digest
 from proofmesh.db import ProofMeshDB
 from proofmesh.server import ProofMeshHTTPServer
 from proofmesh.service import ProofMeshService, authenticated_as
@@ -686,10 +686,10 @@ def test_infrastructure_errors_are_separate_from_lean_proof_rejections(monkeypat
 
 def test_baseline_probe_checks_actual_imports_and_advanced_roundtrip(monkeypatch):
     metadata = [{"RepoDigests": [IMAGE], "Config": {"Labels": {"org.opencontainers.image.revision": BASELINE["goldbach_commit"]}}}]
-    monkeypatch.setattr(goldbach.subprocess, "run", lambda *args, **kwargs:
+    monkeypatch.setattr(verifier_environment.subprocess, "run", lambda *args, **kwargs:
                         SimpleNamespace(returncode=0, stdout=json.dumps(metadata).encode()))
     identity_checks = []
-    monkeypatch.setattr(goldbach, "_docker", lambda image, args, **kwargs: identity_checks.append((image, args[-2:])))
+    monkeypatch.setattr(verifier_environment, "run_container", lambda image, args, **kwargs: identity_checks.append((image, args[-2:])))
     sources = []
 
     def compile_source(source, sig, **kwargs):
@@ -893,7 +893,7 @@ def test_certificate_checks_frozen_statement_exports_dependencies_and_replays(tm
         subprocess.run(["sh", "-c", script, *guest_args], cwd=tmp_path,
                        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "LEAN_PATH": ""}, check=True)
 
-    monkeypatch.setattr(goldbach, "_docker", sandbox)
+    monkeypatch.setattr(goldbach, "run_container", sandbox)
     verifier = SimpleNamespace(l1_image=IMAGE, l2_timeout=90, l1_memory_limit="8g", l1_cpus=2)
     source = f"import Main\n\ntheorem {MODULE} : True := by trivial\n"
     result = goldbach.certificate(verifier, source, MODULE, "True", ["Main"], overlays=[overlay])
@@ -982,3 +982,57 @@ def test_reload_retargets_queued_certificate_and_preserves_active_lease(tmp_path
     monkeypatch.setattr(server.ProofMeshHTTPServer, "serve_forever", exercise)
     server.main(["--port", "0", "--db", str(tmp_path / "board.db"), "--verifier-mode", "remote",
                  "--verifier-backend", "lean", "--host-args-file", str(args_file)])
+
+
+def test_custom_policy_admits_worker_for_a_project_import(pool, monkeypatch):
+    project = {**BASELINE, "project_revision": BASELINE["goldbach_commit"]}
+    project.pop("goldbach_commit")
+    config = dict(baseline=project, images=[IMAGE], probes={"project": ["PrivateMath"]})
+    pool.admission_policy.write_text(json.dumps(config))
+    keys, tokens = roster(alice="prover", bob="draft_verifier")
+    events = []
+
+    monkeypatch.setattr(Verifier, "resolve_l1_sandbox", lambda self: "docker")
+    monkeypatch.setattr(verifier_environment, "verify_image_baseline",
+                        lambda verifier, image, baseline: events.append((image, baseline)))
+    monkeypatch.setattr(VerifierWorker, "_scan_image", lambda *_: (
+        None, {"modules": ["PrivateMath"], "toolchain": project["lean_toolchain"]}))
+
+    def verify(verifier, source, signature, **kwargs):
+        assert tuple(kwargs["allowed_imports"]) == ("PrivateMath",)
+        events.append(source)
+        return VerifyResult(**SUCCESS)
+
+    monkeypatch.setattr(Verifier, "verify", verify)
+    with team_server(ProofMeshService(pool.db, pool), tokens) as base, ThreadPoolExecutor(1) as clients:
+        route = "/api/verifiers/admission"
+        policy = _json(base, route, keys["bob"])
+        assert policy["probes"] == config["probes"]
+        worker = VerifierWorker(base, worker_id="bob-box", token=keys["bob"], backend="lean",
+                                l1_sandbox="docker", l1_image=IMAGE, admission="shared")
+        worker._heartbeat()
+        evidence = dict(worker_id=worker.worker_id, tier="shared", image=IMAGE, baseline_id=policy["baseline_id"],
+                        probes=dict.fromkeys(PROBES, True))
+        rejected(400, http, base, route, evidence, keys["bob"])
+        assert worker._claim_session()[1] == "shared"
+        source = f"import PrivateMath\n{SOURCE}"
+        job = clients.submit(_draft, pool, source, ["PrivateMath"])
+        assert worker.run_once(wait_seconds=1)
+        assert job.result(timeout=2).ok
+        assert events == [(IMAGE, project), "import PrivateMath\ntheorem proofMeshAdmission : True := by trivial\n",
+                          source]
+        config["probes"] = {"renamed": ["PrivateMath"]}
+        pool.admission_policy.write_text(json.dumps(config))
+        assert pool.policy().baseline_id != policy["baseline_id"]
+        rejected(403, http, base, "/api/verifiers/jobs/claim",
+                 dict(worker_id=worker.worker_id, backend="lean", session=worker._grant), keys["bob"])
+
+
+@pytest.mark.parametrize("probes", [{}, {"kproof": ["PrivateMath"]}, {"project": []},
+                                   {"project": ["PrivateMath\nset_option autoImplicit true"]}])
+def test_custom_policy_rejects_invalid_probes(tmp_path, probes):
+    path = tmp_path / "policy.json"
+    baseline = {key: BASELINE[key] for key in ("lean_toolchain", "lake_manifest_sha256")}
+    path.write_text(json.dumps(dict(baseline=dict(baseline, project_revision="c" * 40), images=[IMAGE], probes=probes)))
+    with pytest.raises(ValueError, match="probe"):
+        AdmissionPolicy(path)

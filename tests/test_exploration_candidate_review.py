@@ -30,7 +30,7 @@ def test_candidate_inbox_revision_and_real_adoption(real_service):
         success(base, keys["lead"], "create_task", **task("toy", co_planners=["co"]))
         success(base, keys["admin"], "update_task_policy", task_id="toy", exploration_enabled=True)
         wid, other = orders(svc, ["Split the proof", "Try an estimate"])
-        lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent")
+        lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent", model_id="gpt-5.4")
         with authenticated_as("prover", "alice"):
             initial = svc.submit_exploration_candidate(
                 wid, "alice:agent", lease["epoch"], "First version", [{"node_id": "child", "statement": "True"}],
@@ -108,7 +108,7 @@ def test_rejection_while_candidate_compiles(real_service, monkeypatch):
         assert len(svc.get_task_overview("toy")["nodes"]) == 1
 
 
-def test_exhausted_handoff_and_return_need_new_delegation(tmp_path):
+def test_over_budget_handoff_and_return_keep_original_orders(tmp_path):
     with mock_service(tmp_path / "budget.db") as svc:
         setup_task(svc)
         handed, returned = orders(svc, ["handoff", "revise"], token_budget=20)
@@ -119,19 +119,18 @@ def test_exhausted_handoff_and_return_need_new_delegation(tmp_path):
             svc.publish_exploration(handed, "alice:agent", 1, "finished shift", category="handoff", tokens_used=12)
             with svc.db.transaction(write=False) as conn:
                 status = conn.execute("SELECT status FROM explorations WHERE work_id=?", (handed,)).fetchone()[0]
-                assert status == "BUDGET_EXHAUSTED"
+                assert status == "OPEN"
             svc.publish_exploration(returned, "alice:agent", 1, "spent budget", tokens_used=20)
             cid = svc.submit_exploration_candidate(returned, "alice:agent", 1, "draft",
                 [{"node_id":"child","statement":"True"}], "by exact child")["candidate_id"]
-            with pytest.raises(ValueError, match="budget"):
-                svc.claim_exploration(handed, "alice:agent")
         with authenticated_as("planner", "lead"):
-            assert svc.review_exploration_candidate(returned, "lead:main", cid, "return", "Revise")["status"] == "BUDGET_EXHAUSTED"
-            assert {w["status"] for w in svc.list_exploration("toy")["orders"]} == {"BUDGET_EXHAUSTED"}
+            assert svc.review_exploration_candidate(returned, "lead:main", cid, "return", "Revise")["status"] == "OPEN"
+            assert {w["status"] for w in svc.list_exploration("toy")["orders"]} == {"OPEN"}
         second = orders(svc, ["handoff", "revise"], token_budget=40)
-        assert set(second).isdisjoint((handed, returned))
+        assert second == [handed, returned]
         assert orders(svc, ["handoff", "revise"], token_budget=40) == second
-        assert claim(svc, "alice", second[0])["token_budget"] == 40
+        assert claim(svc, "alice", handed)["epoch"] == 2
+        assert claim(svc, "bob", returned)["epoch"] == 2
 
 
 def test_formal_grant_expiry_allows_explicit_new_order(tmp_path):
@@ -145,7 +144,7 @@ def test_formal_grant_expiry_allows_explicit_new_order(tmp_path):
         with authenticated_as("prover", "alice"):
             assert svc.list_exploration(work_id=wid)["orders"][0]["status"] == "GRANT_EXPIRED"
             with pytest.raises(ValueError, match="expired"):
-                svc.claim_exploration(wid, "alice:agent")
+                svc.claim_exploration(wid, "alice:agent", model_id="gpt-5.4")
         new, = orders(svc, ["guide"], **options)
         assert new != wid
         assert claim(svc, "alice", new)["epoch"] == 1
@@ -158,7 +157,7 @@ def test_capped_planner_can_handoff_but_cannot_review(tmp_path, limit):
         setup_task(svc)
         review_work, handoff_work = orders(svc, ["Review candidate", "Prepare handoff"])
         cid = candidate(svc, "alice", review_work, "child")
-        lease = success(base, keys["lead"], "claim_exploration", work_id=handoff_work, agent_id="lead")
+        lease = success(base, keys["lead"], "claim_exploration", work_id=handoff_work, agent_id="lead", model_id="gpt-5.4")
         review = dict(work_id=review_work, agent_id="lead", candidate_id=cid, review_note="Change direction")
         handoff = dict(work_id=handoff_work, agent_id="lead", epoch=lease["epoch"],
                        content="Finished this shift", category="handoff", tokens_used=7)
@@ -207,7 +206,7 @@ def test_restricted_candidate_rechecks_manager_after_lean(real_service, monkeypa
         success(base, keys["admin"], "update_task_policy", task_id="toy", exploration_enabled=True)
         wid, = orders(svc, ["Split"], assigned_to="co", operations=["adopt", "route"])
         with authenticated_as("planner", "co"):
-            epoch = svc.claim_exploration(wid, "co:agent")["epoch"]
+            epoch = svc.claim_exploration(wid, "co:agent", model_id="gpt-5.4")["epoch"]
             cid = svc.submit_exploration_candidate(wid, "co:agent", epoch, "Split",
                 [{"node_id": "child", "statement": "True", "min_tier": "A"}], "by exact child")["candidate_id"]
             verify = svc.verifier.verify
@@ -249,7 +248,7 @@ def test_executor_handoff_leaves_candidate_for_owner(real_service, used):
                          ("BUDGET_EXHAUSTED" if used == 10 else "OPEN", wid))
         assert [item["candidate_id"] for item in inbox(svc)] == [cid]
         if used == 10:
-            assert svc.review_exploration_candidate(wid, "lead:main", cid, "return", "Revise")["status"] == "BUDGET_EXHAUSTED"
+            assert svc.review_exploration_candidate(wid, "lead:main", cid, "return", "Revise")["status"] == "OPEN"
         else:
             assert svc.apply_exploration_candidate(wid, "lead:main", cid)["adopted_candidate"] == cid
 
@@ -270,7 +269,7 @@ def test_shutdown_archives_legacy_exhausted_candidate(tmp_path):
                 svc.publish_exploration(wid, "alice:agent", epoch, "End shift", category="handoff", tokens_used=10)
         with svc.db.transaction() as conn:
             # Older hosts recorded a spent budget even when the handoff included a pending draft.
-            conn.execute("UPDATE explorations SET status='BUDGET_EXHAUSTED' WHERE work_id=?", (draft,))
+            conn.execute("UPDATE explorations SET status='BUDGET_EXHAUSTED' WHERE work_id IN (?,?)", (draft, empty))
         with authenticated_as("planner", "lead"):
             assert [item["candidate_id"] for item in inbox(svc)] == [cid]
             assert svc.get_task_overview("toy")["exploration"]["pending_decisions"] == 1
@@ -292,8 +291,8 @@ def test_shutdown_archives_legacy_exhausted_candidate(tmp_path):
             with pytest.raises(ValueError, match="no current candidate"):
                 svc.apply_exploration_candidate(draft, "lead:main", cid)
             spent = svc.list_exploration(work_id=empty)
-            assert spent["orders"][0]["status"] == "BUDGET_EXHAUSTED"
-            assert all(e["kind"] != "stopped" for e in spent["events"])
+            assert spent["orders"][0]["status"] == "STOPPED"
+            assert any(e["kind"] == "stopped" for e in spent["events"])
 
 
 @pytest.mark.parametrize("change", ["prove", "refine", "replan", "ancestor"])

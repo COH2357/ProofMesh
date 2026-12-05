@@ -33,6 +33,8 @@ MAX_INVENTORY_PARTS = 256
 MAX_STAGED_BYTES = 64 * 1024 * 1024
 MAX_MODULE_METADATA_LENGTH = 256
 SCAN_TIMEOUT = 10
+# Cold Docker images can spend several seconds starting before hashing Lean libraries.
+IMAGE_SCAN_TIMEOUT = 60
 CLEANUP_TIMEOUT = 15
 MAX_SCAN_OUTPUT_BYTES = 16 * 1024 * 1024
 LAKE_SCAN = r"""
@@ -296,7 +298,7 @@ def _read_scan_output(stream):
 
 
 def _scan_image(command):
-    deadline = time.monotonic() + SCAN_TIMEOUT
+    deadline = time.monotonic() + IMAGE_SCAN_TIMEOUT
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         # A thread can drain a subprocess pipe with the same deadline on Windows and POSIX.
         with ThreadPoolExecutor(1) as readers:
@@ -305,7 +307,7 @@ def _scan_image(command):
                 output = pending.result(timeout=max(0, deadline - time.monotonic()))
                 status = process.wait(timeout=max(0, deadline - time.monotonic()))
             except TimeoutError as exc:
-                raise subprocess.TimeoutExpired(command, SCAN_TIMEOUT) from exc
+                raise subprocess.TimeoutExpired(command, IMAGE_SCAN_TIMEOUT) from exc
             finally:
                 if process.poll() is None:
                     process.kill()

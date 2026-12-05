@@ -33,7 +33,7 @@ proofmesh tiers --url "$BASE"                        # 查询运行中的 Host �
 
 - Planner 可在 `child_specs` 中用 `{"difficulty":"hard","min_tier":"A"}` 标记攻坚节点，或在工作台点击「调整分级」；机械展开可标为 `chore`。
 - 只有 S、A 档模型可以用 `submit_refinement` 或 `submit_skeleton` 拆分已认领的节点。用 `submit_refinement` 拆分节点时，未单独指定门槛的 `hard` 子节点继承父节点当前的 `min_tier`。`normal` 和 `chore` 子节点保留各自的设置。任务 Planner 或 Admin 可用 `set_node_routing` 调整门槛，传入 `min_tier=null` 即可清除。
-- Prover 认领时上报实际规范 `model_id`；Host 优先派发难度最匹配的节点，在满足 `min_tier` 时也可跨档补位。C、U 两档只接 S/A 模型通过 `submit_skeleton` 留下的孔，以及此前 B 档模型留下的骨架孔，使用 `submit_proof` 完成。
+- Prover 认领时上报实际规范 `model_id`；Host 优先派发难度最匹配的节点，在满足 `min_tier` 时也可跨档补位。C、U 两档只接 S/A 模型用 `submit_skeleton` 留下的初始版本骨架孔，以及历史 B 档骨架孔的初始版本。领取后使用 `submit_proof` 补全。
 
 ### 单课题离线派单回放（实验）
 

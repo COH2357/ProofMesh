@@ -222,7 +222,7 @@ def test_worker_claims_and_completes_a_module_build(monkeypatch, tmp_path):
 
 def test_verified_build_layer_used_for_subsequent_builds_and_checks(monkeypatch):
     import subprocess
-    from proofmesh import goldbach, verifier_modules
+    from proofmesh import verifier_environment, verifier_modules
     from proofmesh.verifier import Verifier
 
     verifier = Verifier('mock')
@@ -233,7 +233,7 @@ def test_verified_build_layer_used_for_subsequent_builds_and_checks(monkeypatch)
         calls.append(command)
         return 'container' if command[1] == 'create' else derived
 
-    monkeypatch.setattr(goldbach, 'verify_image_baseline', lambda *args: None)
+    monkeypatch.setattr(verifier_environment, 'verify_image_baseline', lambda *args: None)
     monkeypatch.setattr(subprocess, 'check_output', output)
     monkeypatch.setattr(subprocess, 'run', lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0))
     monkeypatch.setattr(verifier_modules, 'image_inventory', lambda image: {'modules': ['Lib.Example']})

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import build_opener
@@ -119,7 +120,7 @@ def contract(gap):
 
 def matches(snapshot, payload):
     # Legacy tasks may have omitted Mathlib. Their frozen imports are immutable.
-    return all(
+    return snapshot.get("shared_prelude", "") == payload.get("shared_prelude", "") and all(
         snapshot.get(key) == value or (
             key == "imports" and snapshot.get(key) == [name for name in value if name != "Mathlib"]
         )
@@ -127,15 +128,48 @@ def matches(snapshot, payload):
     )
 
 
+def eligible_cut_depth(depth):
+    return type(depth) is int and depth >= 2
+
+
+def catalogue_gap(problem, item, registered, revision, cache):
+    ident = item["id"]
+    # A statement revision identifies the frozen contract, not a live claim verdict.
+    needs_live_status = item.get("generated") is True and "claims_closed" not in item
+    if not needs_live_status:
+        if registered is not None:
+            return registered
+        cached = read(cache / ident, {})
+        if (cached.get("catalogue_revision") == revision and cached.get("revision") == item["statement_sha256"]
+                and cached["gap"].get("id") == ident and "depth" in cached["gap"]):
+            return cached["gap"]
+
+    prefix = "" if problem == "goldbach" else "/problems/" + problem
+    try:
+        with build_opener(NoRedirect).open(SITE + prefix + "/api/task?lemma=" + ident, timeout=30) as stream:
+            gap = json.load(stream)
+    except HTTPError as exc:
+        raise GatewayError(f"official detail HTTP {exc.code}") from exc
+    except (OSError, HTTPException) as exc:
+        raise GatewayError("official detail unavailable") from exc
+    if gap["id"] != ident:
+        raise GatewayError("catalogue identity mismatch")
+    gap["module"] = gap["file"].removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+    if registered is not None and contract(registered) != contract(gap):
+        raise GatewayError("public detail differs from the published contract")
+    save(cache / ident, {"gap": gap, "revision": item["statement_sha256"], "catalogue_revision": revision})
+    return gap
+
+
 def sync(args):
-    """Import each published desk, including generated cuts, without acquiring a lease."""
+    """Sync generated cuts of depth two or more without acquiring a lease."""
     cache = args.state / "public-details"
     cache.mkdir(exist_ok=True)
     # Check admin access before creating tasks. A planner credential may create a task
     # but cannot operate the official gateway.
     request_json(args, API)
-    old = read(args.state / "catalogue.json", {})
     existing = request_json(args, API + "/catalogue")
+    existing_only = getattr(args, "existing_only", False)
     catalogue = {}
     skipped = 0
     desks = ["goldbach"]
@@ -161,47 +195,48 @@ def sync(args):
         known = {g["id"]: g for g in registries[rev][problem]["gaps"]}
         for item in manifest["gaps"]:
             ident = item["id"]
+            if existing_only and ident not in existing:
+                continue
             if not GAP.fullmatch(ident) or len(ident) > 200:
                 raise GatewayError("invalid catalogue ID")
-            previous = old.get(ident, {})
+            summary = existing.get(ident)
+            generated = item.get("generated") is True
+            if not generated and summary is None:
+                continue
             try:
-                gap = known.get(ident)
-                # Review status can change between published catalogues without changing the statement.
-                if (gap is None and previous.get("catalogue_revision") == rev
-                        and previous.get("revision") == item["statement_sha256"]):
-                    gap = previous.get("gap")
-                if gap is None:
-                    cached = read(cache / ident, {})
-                    if cached.get("catalogue_revision") == rev and cached.get("revision") == item["statement_sha256"]:
-                        gap = cached["gap"]
-                if gap is None:
-                    prefix = "" if problem == "goldbach" else "/problems/" + problem
-                    url = SITE + prefix + "/api/task?lemma=" + ident
-                    with build_opener(NoRedirect).open(url, timeout=30) as stream:
-                        gap = json.load(stream)
-                    gap["module"] = gap["file"].removeprefix("lean/").removesuffix(".lean").replace("/", ".")
-                    save(cache / ident, {"gap": gap, "revision": item["statement_sha256"], "catalogue_revision": rev})
-                if gap["id"] != ident:
-                    raise GatewayError("catalogue identity mismatch")
+                gap = catalogue_gap(problem, item, known.get(ident), rev, cache)
+                depth = item.get("depth", gap.get("depth"))
+                admitted = generated and eligible_cut_depth(depth)
+                if not admitted and summary is None:
+                    continue
                 payload = contract(gap)
-                inactive = bool(item["proved"] or gap.get("answer_review"))
-                if ident not in existing:
+                claims_closed = item.get("claims_closed", gap.get("claims_closed", False))
+                inactive = bool(not admitted or item["proved"] or claims_closed or gap.get("answer_review"))
+                if summary is None:
                     request_json(args, API + "/catalogue", {**payload, "catalogue_paused": inactive})
-                summary = existing.get(ident)
-                cached = (summary and previous.get("root") == summary["root"] and previous.get("gap")
-                          and contract(previous["gap"]) == payload)
-                snapshot = summary if cached else request_json(args, API + "/" + ident)
-                if not cached and not matches(snapshot, payload):
+                snapshot = request_json(args, API + "/" + ident)
+                if not matches(snapshot, payload):
                     raise GatewayError("frozen task differs from the catalogue")
-                if summary and summary["catalogue_paused"] != inactive:
+                if summary is not None and summary["catalogue_paused"] != inactive:
                     request_json(args, API + "/catalogue/" + ident, {"catalogue_paused": inactive})
+                if not admitted:
+                    continue
+                fields = ("id", "module", "file", "imports", "statement", "answer_review")
+                cached_gap = {key: gap[key] for key in fields if key in gap}
+                cached_gap["claims_closed"] = claims_closed
+                cached_gap["depth"] = depth
                 catalogue[ident] = dict(problem=problem, root=snapshot["root"], inactive=inactive, catalogue_revision=rev,
-                                        revision=item["statement_sha256"],
-                                        gap={k: gap[k] for k in ("id", "module", "file", "imports", "statement", "answer_review") if k in gap})
+                                        revision=item["statement_sha256"], gap=cached_gap,
+                                        claims_only_pause=bool(claims_closed and not item["proved"]
+                                                               and not gap.get("answer_review")
+                                                               and not gap.get("refutation") and not gap.get("resolved")))
             except HTTPError as exc:
                 if exc.code not in (400, 404, 409, 422):
                     raise
                 print(f"{ident}: import skipped (HTTP {exc.code})", file=sys.stderr)
+                skipped += 1
+            except GatewayError as exc:
+                print(f"{ident}: import skipped ({exc})", file=sys.stderr)
                 skipped += 1
             except (KeyError, ValueError) as exc:
                 print(f"{ident}: import skipped ({type(exc).__name__})", file=sys.stderr)
@@ -214,9 +249,13 @@ def sync(args):
 class Gateway:
     def __init__(self, args):
         self.args = args
-        self.catalogue = read(args.state / "catalogue.json")
-        if self.catalogue is None:
+        catalogue = read(args.state / "catalogue.json")
+        if catalogue is None:
             raise GatewayError("run goldbach-gateway sync first")
+        # Legacy catalogues predate the depth check. Existing submission receipts
+        # can still be polled until sync confirms which tasks may acquire leases.
+        self.catalogue = {key: entry for key, entry in catalogue.items()
+                          if eligible_cut_depth(entry.get("gap", {}).get("depth"))}
         self.jobs = read(args.state / "jobs.json", {})
         for job in self.jobs.values():
             # Older journals overwrote the receipt version when skipping identical source.
@@ -251,9 +290,11 @@ class Gateway:
         return path
 
     @staticmethod
-    def eligible(task, entry, account):
-        return (task["backend"] == "lean" and task["mode"] != "disabled" and not entry["inactive"]
-                and task["account"].lower() == account.lower() and task["root"] == entry["root"]
+    def eligible(task, entry, account, *, registered=False):
+        resume = registered and entry.get("claims_only_pause") and task.get("dispatch_enabled", True)
+        return (task["backend"] == "lean" and task["mode"] != "disabled"
+                and (resume or not (entry["inactive"] or task.get("catalogue_paused"))) and task["account"].lower() == account.lower()
+                and task["root"] == entry["root"]
                 and matches(task, contract(entry["gap"]))
                 and bool(task["source"] or (task["mode"] == "on_progress" and task["progress"])))
 
@@ -287,6 +328,8 @@ class Gateway:
                     return False
                 return remote
             if remote == "submitted" and not uploaded:
+                if not status.get("submission_id") or status["submission_id"] == job["previous_id"]:
+                    raise GatewayError("status has no new registered submission")
                 return remote
         if remote not in TERMINAL | {"rejected", "submitted", "checking", "kernel_verified"}:
             raise GatewayError("unexpected official submission state")
@@ -362,7 +405,7 @@ class Gateway:
         # Re-read authorization and the verified version after checkout and certificate preparation.
         same_attempt = job["state"] == "submitting" and submit_format == job.get("submit_format", "source")
         current = self.policy(ident, submit_format=submit_format) if registered else self.policy(ident)
-        if (not self.eligible(current, entry, account) or current["merge_version"] != task["merge_version"]
+        if (not self.eligible(current, entry, account, registered=registered) or current["merge_version"] != task["merge_version"]
                 or current["source"] != task["source"] or current.get("submit_format", "source") != submit_format):
             return
         if job["state"] == "rejected":
@@ -421,10 +464,12 @@ class Gateway:
             if not remote:
                 return
         entry = self.catalogue.get(ident)
-        if not entry or entry["inactive"] or job.get("root", entry["root"]) != entry["root"]:
+        registered = state == "submitting" and remote == "submitted"
+        if not entry or job.get("root", entry["root"]) != entry["root"]:
+            return
+        if entry["inactive"] and not (registered and entry.get("claims_only_pause")):
             return
         task = self.policy(ident)
-        registered = state == "submitting" and remote == "submitted"
         pending_format = job.get("submit_format", "source")
         if registered:
             # Resume a registered upload with its original version and format.
@@ -432,7 +477,7 @@ class Gateway:
             if task["merge_version"] != job["version"] or task.get("submit_format", "source") != pending_format:
                 return
         account = task["account"]
-        if not account or not self.eligible(task, entry, account):
+        if not account or not self.eligible(task, entry, account, registered=registered):
             return
         if state not in {None, "expired"} and job["account"].lower() != account.lower():
             git_dir = self.checkout_path(ident) / ".git"
@@ -531,6 +576,8 @@ def main(argv=None):
     parser.add_argument("--interval", type=int, default=60)
     parser.add_argument("--sync-interval", type=int, default=86400,
                         help="seconds between catalogue updates in run mode, 0 for explicit sync only")
+    parser.add_argument("--existing-only", action="store_true",
+                        help="refresh catalogue entries for tasks already on the Host without importing new tasks")
     args = parser.parse_args(argv)
     args.token = os.environ.get("PROOFMESH_TOKEN")
     validate_host_url(args.url, secure_for="Goldbach gateway")
@@ -558,14 +605,15 @@ def main(argv=None):
             gateway.record(args.task, state=job["resume_state"], failures=0, diagnostic="")
             return 0
         retry_sync_at = 0
+        retry_partial = False
         catalog = args.state / "catalogue.json"
         while True:
             try:
-                if args.action == "run" and time.time() >= retry_sync_at and (not catalog.exists() or
+                if args.action == "run" and time.time() >= retry_sync_at and (retry_partial or not catalog.exists() or
                         (args.sync_interval and time.time() - catalog.stat().st_mtime >= args.sync_interval)):
                     retry_sync_at = time.time() + 300
                     try:
-                        sync(args)
+                        retry_partial = bool(sync(args))
                     except (URLError, TimeoutError, GatewayError):
                         print("Catalogue refresh failed; retry in five minutes.", file=sys.stderr)
                 if catalog.exists() or args.action == "once":

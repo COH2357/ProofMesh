@@ -158,7 +158,7 @@ def test_rolling_inactivity_and_budget_cleanup(service, monkeypatch):
         budget = claim["budget"]
         assert claim["lease_expires_at"] == now + 25 and budget["lease_policy"] == "rolling_inactivity"
         assert budget["limits_configured"] == bool(caps) and bool(budget["reminder"]) == (not caps)
-        assert budget["token_budget"] == caps.get("token_budget")
+        assert budget["token_budget"] is None
         assert budget["max_verify_attempts"] == caps.get("max_verify_attempts")
         assert budget["session_deadline_at"] == (now + 7200 if caps else None)
         now += 25
@@ -174,7 +174,7 @@ def test_rolling_inactivity_and_budget_cleanup(service, monkeypatch):
             service.renew_lease("root", "bob")
         renewed = service.renew_lease("root", "alice")
         assert renewed["lease_expires_at"] == min(now + 25, deadline)
-        assert renewed["budget"]["verify_attempts_used"] == 0 and renewed["budget"]["token_budget"] == 123
+        assert renewed["budget"]["verify_attempts_used"] == 0 and renewed["budget"]["token_budget"] is None
     now = deadline
     with pytest.raises(ValueError, match="active lease"):
         service.renew_lease("root", "alice")
@@ -192,7 +192,7 @@ def test_planner_limits_and_atomic_rejection(service):
     for args in (dict(proof_body="by sorry"), dict(proof_body="by trivial", child_specs=children("k"))):
         with pytest.raises(ValueError):
             service.replan_node("root", **args)
-    assert service.renew_lease("n0", "alice")["budget"]["token_budget"] == 100
+    assert service.renew_lease("n0", "alice")["budget"]["token_budget"] is None
     with pytest.raises(ValueError, match="4096"):
         service.set_node_guidance("n0", "数" * 1366)
     service.force_release_node("n0")

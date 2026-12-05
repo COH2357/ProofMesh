@@ -22,7 +22,7 @@
 
 HTTP 守护线程每 `min(30, max(1, min(lease_ttl, initial_activity_ttl) // 3))` 秒回收一次，列出开放节点和认领时也回收。在途编译每隔三分之一租期为原认领轮次续租，编译结束即停止。重启后按数据库中的绝对到期时间处理。验证结果只能写回最初的认领轮次，即使同名成员再次认领，也会拒绝上一轮的迟到结果。
 
-默认不设时间和 Token 上限。认领时可指定 `available_minutes`（1–10080）、`max_verify_attempts`（1–10000）及正整数 `token_budget`。Token 预算仅供客户端跟踪。每次到期时间取“当前时间 + 短租期”和已配置的会话截止时间中的较早者。草稿验证在编译前的写事务中预占一次额度，耗尽时直接拒绝。认领、心跳和草稿验证返回 `budget`（含 `lease_policy=rolling_inactivity`、`limits_configured`、Token 预算和无上限时的提醒），未设置会话时限时 `remaining_seconds` 表示当前租约剩余秒数。离开 LEASED 状态即清空本轮预算。
+默认不设会话时限和草稿验证次数上限。认领时可指定 `available_minutes`（1–10080）和 `max_verify_attempts`（1–10000）。Token 预算暂停，旧客户端传入的 `token_budget` 会被忽略。每次到期时间取“当前时间 + 短租期”和已配置的会话截止时间中的较早者。草稿验证在编译前的写事务中预占一次额度，耗尽时直接拒绝。认领、心跳和草稿验证返回 `budget`（含 `lease_policy=rolling_inactivity`、`limits_configured`和无上限时的提醒），未设置会话时限时 `remaining_seconds` 表示当前租约剩余秒数。离开 LEASED 状态即清空本轮预算。
 
 ## 成员提供的 Prover 实例
 
@@ -60,11 +60,11 @@ HTTP 守护线程每 `min(30, max(1, min(lease_ttl, initial_activity_ttl) // 3))
 | `list_replan_proposals` | 列出任务的重新拆分提案，可按审批状态过滤。 |
 | `get_model_tiers` | 返回 Host 当前目录、参考来源与可选 model_id 的分类依据。 |
 | `claim_next_node` | 自动选题并认领，复用 `claim_node` 的租约、署名、预算及交接字段，另附任务信息和排序依据 `dispatch_reason`。 |
-| `claim_node` | 输入 `node_id, agent_id`，可选 `model_family, model_id, harness, harness_version, available_minutes, max_verify_attempts, token_budget`。返回冻结的完整模板、签名、到期时间、验证后端、Top-4 失败记录和最近 checkpoint。 |
+| `claim_node` | 输入 `node_id, agent_id`，可选 `model_family, model_id, harness, harness_version, available_minutes, max_verify_attempts`。返回冻结的完整模板、签名、到期时间、验证后端、Top-4 失败记录和最近 checkpoint。 |
 | `renew_lease` | 输入 `node_id, agent_id`，有效持有者续租并获取 `lease_expires_at` 和 `budget`。保留草稿验证次数。 |
 | `verify_draft` | 输入 `node_id, agent_id, proof_body`。以允许 `sorry` 的 L1 检查草稿，续租并返回结构化结果。 |
 | `submit_proof` | 同上。严格检查完整证明项，成功后提交为 `VERIFIED`。最后一个叶子触发合并。 |
-| `submit_skeleton` | 随证明体提交持久化的 `submission_id` 与认领回包中的 `lease_epoch`，Host 在编译前和写回时分别检查。标记 1–8 个形如 `have h : P := by sorry` 或 `have h : P := sorry` 的微坑，每个名字须唯一，且 `P` 单独闭合。胶水核验通过后自动生成子节点，难度默认 `chore`，可指定 `normal`。可用 `keep_hole` 指定自留坑名，成功时从 `kept_claim` 取得新租约和模板。自留坑为 `hard`，继承父节点最低档位；其他坑同时开放。可用 `hole_dependencies` 按孔名选取父节点 `depends_on` 中的直接依赖，所选 ID 成为子模板中的具名假设；省略的孔没有上游假设。依赖边随拆分原子写入，并用于最终拼装排序。回包 `holes` 列出全部孔名与节点 ID。自留租约可另设 `available_minutes`、`max_verify_attempts` 和 `token_budget`，省略时使用普通认领默认值。核验期间档位提高导致自留失败时，默认返回 `KEEP_TIER_CHANGED` 并回滚；显式设置 `keep_fallback="open"` 会提交胶水并按新门槛公开自留坑。 |
+| `submit_skeleton` | 随证明体提交持久化的 `submission_id` 与认领回包中的 `lease_epoch`，Host 在编译前和写回时分别检查。标记 1–8 个形如 `have h : P := by sorry` 或 `have h : P := sorry` 的微坑，每个名字须唯一，且 `P` 单独闭合。胶水核验通过后自动生成子节点，难度默认 `chore`，可指定 `normal`。可用 `keep_hole` 指定自留坑名，成功时从 `kept_claim` 取得新租约和模板。自留坑为 `hard`，继承父节点最低档位；其他坑同时开放。可用 `hole_dependencies` 按孔名选取父节点 `depends_on` 中的直接依赖，所选 ID 成为子模板中的具名假设；省略的孔没有上游假设。依赖边随拆分原子写入，并用于最终拼装排序。回包 `holes` 列出全部孔名与节点 ID。自留租约可另设 `available_minutes` 和 `max_verify_attempts`，省略时使用普通认领默认值。核验期间档位提高导致自留失败时，默认返回 `KEEP_TIER_CHANGED` 并回滚；显式设置 `keep_fallback="open"` 会提交胶水并按新门槛公开自留坑。 |
 | `submit_refinement` | 输入 `node_id, agent_id, child_specs, glue_proof`。每个 child spec 含 `node_id, statement` 和可选导入 `imports`。用 2–4 个子命题作为临时假设检查胶水，成功后原子写入父节点与子节点。 |
 | `save_checkpoint` | 输入 `node_id, agent_id`。可选的 `partial_code, helpers, note` 中任一项含非空白内容时，整份替换上次草稿。三项均省略或为空白时，保留原草稿和作者。默认续租，指定 `release=true` 立即交接。 |
 | `report_failure` | 输入 `node_id, agent_id, failure_class, tried_approach`，可选 `strategy_fingerprint, lean_error_digest, verifiable_fact, recommended_action, model_family`。压缩记录，立即释放租约，并返回状态。 |
@@ -146,7 +146,7 @@ proofmesh serve --import-signature-index signatures.json
 
 Host 先回收过期租约，再在同一写事务里选题并认领。候选节点须开放，所属任务须为 ACTIVE、开启派发且与 Host 验证后端相同。`task_ids` 和 `exclude_task_ids` 限定任务范围，`required_tags` 必须全部匹配。在候选中依次优先选择偏好的任务（`preferred_task_id`）、每个依赖都已 VERIFIED 或 DECOMPOSED 的节点、与调用模型档位距离最近的节点、其他模型族在当前版本失败过的节点。已知模型族重试自己失败的节点排在未尝试节点之后。随后按任务的活跃租约数除以优先级升序排列，再按可解锁节点数、已有 checkpoint、任务优先级降序，最后按节点入库顺序。没有候选时返回 `dispatched=false`。
 
-每个节点保存 `difficulty`、`min_tier` 和 `preferred_tier`。v2.4 数据库首次启动时，既有行取 `normal` 和两个 NULL，活动租约继续有效。S/A/B/C/U 的秩为 4/3/2/1/1。自动派发先排除低于最低档位的节点，再按模型秩到目标秩的绝对距离排序。hard/normal/chore 的目标秩分别是 4/2/1，显式 preferred_tier 优先。普通 Prover 手动认领同样受最低档位约束，Planner/Admin 可手动接管。认领后的直接拆题仅限 S、A 档，`submit_refinement` 和 `submit_skeleton` 都检查租约记录的模型档位。C、U 两档手动和自动认领都要求节点出现在 S/A 模型或历史 B 档模型的 `submit_skeleton` 成功回执中。队列先以 `blocked_by_min_tier` 统计门槛拦截，再以 `blocked_by_skeleton_scope` 统计其余因骨架来源被排除的节点。两项计数均遵循任务和标签过滤条件。调用方档位由自报的 `model_id` 分类得出，因此最低档位门禁只在分类不会把未知变体算作更强模型时才成立。
+每个节点保存 `difficulty`、`min_tier` 和 `preferred_tier`。v2.4 数据库首次启动时，既有行取 `normal` 和两个 NULL，活动租约继续有效。S/A/B/C/U 的秩为 4/3/2/1/1。自动派发先排除低于最低档位的节点，再按模型秩到目标秩的绝对距离排序。hard/normal/chore 的目标秩分别是 4/2/1，显式 preferred_tier 优先。普通 Prover 手动认领同样受最低档位约束。Planner/Admin 使用 S/A/B 档模型时可手动接管，C/U 档仍须满足最低档位。认领后的直接拆题仅限 S、A 档，`submit_refinement` 和 `submit_skeleton` 在开始核验和提交成功结果前都检查租约记录的模型档位。C、U 两档手动和自动认领都要求节点处于 S/A 模型或历史 B 档模型的 `submit_skeleton` 成功回执对应的初始版本。单独重规划骨架孔会撤销其原回执资格。重规划父节点时保留且未改版的孔仍可认领。队列先以 `blocked_by_min_tier` 统计门槛拦截，再以 `blocked_by_skeleton_scope` 统计其余因骨架来源被排除的节点。两项计数均遵循任务和标签过滤条件。调用方档位由自报的 `model_id` 分类得出，因此最低档位门禁只在分类不会把未知变体算作更强模型时才成立。
 
 Host 可通过 `proofmesh serve --model-tiers-file tiers.json` 或环境变量 `PROOFMESH_MODEL_TIERS_FILE` 加载 UTF-8 JSON，例如 `{"lab-prover":"A","lab-flash-*":"C"}`。键匹配规范模型名，精确覆盖优先，然后按文件顺序匹配通配符 `*` 和 `?`，最后使用内置目录和模型族规则。覆盖键只做大小写、下划线、厂商前缀和别名规范化，不剥离 `-low` / `-medium` / `-high` / `-xhigh` / `-max` 等 effort 后缀，所以 `deepseek-*-max` 只作用于该变体而不会扩大到整个 `deepseek-*`；键要写成规范名或规范名上的通配。模型族规则整体锚定：S 与 A 只匹配目录内的精确名字；B 与 C 额外接受该家族自己的版本段与真实厂商后缀（例如 `claude-opus-5-1`、`gemini-3-pro-exp`，都不会超过该家族目录条目的档位），并允许可选 `-preview`。既不在目录里、也不符合这些形状的未知变体（例如 `gpt-6.2-astra-mini`、`claude-opus-5-5-turbo`）一律归 `U`，不会继承更强模型的档位。覆盖键必须写成规范名：带 effort 后缀的精确键永远匹配不到（`model_id` 规范化会剥离该后缀），因此会被直接拒绝而不是静默失效。显式文件优先于环境变量。`GET /api/models/tiers?model_id=lab-prover` 返回当前 Host 的分级。公开大屏开启时访客也可读取。
 
@@ -278,7 +278,7 @@ Host 启用 `--remote-l2` 后，合并流程自动派发 L2。配置了固定 Do
 
 对尚无最低档位的 chore，每次租约结束时报告 `LOCAL_STUCK`、`TACTIC_TIMEOUT` 或 `OOM_BLOWUP` 均计一次。同一版本累计两次且未触发 `NEEDS_REPLAN` 时，节点以 hard、最低 A 档重新入队，返回 `escalated_min_tier="A"`。
 
-若节点继续开放，当前 C/B/U 档模型报告策略受阻、超时或内存耗尽，且本版本至少两位不同成员留下两条不同失败记录，则 chore/normal 升为 hard。这一步允许仅凭成员报告提档。已有的最低档位和偏好档位原样保留，最低档位原先为空时设为 A。
+若节点继续开放，当前 C/B/U 档模型报告策略受阻、超时或内存耗尽，且本版本至少两位不同成员留下两条不同失败记录，则 chore/normal 升为 hard。这一步允许仅凭成员报告提档。最低档位提高到 A，已有 S 档门槛时保留 S。偏好档位沿用原值。
 
 `keep_children` 选择保留的直属子树。Host 在剪枝后的活动图上检查依赖和环，使用保留与新增子命题共同构造 Lean L1 胶水验证目标。编译期间释放写锁。写回事务复核父节点、保留子节点和依赖，再剪枝、插入子节点、替换胶水并增加版本和重拆计数。仅保留已完成子树也可立即触发拼装与容器预检，两个结果分别记录。
 
@@ -306,8 +306,10 @@ MCP 工具指纹取角色可见工具按名称排序后的规范 JSON，以 SHA-
 | --- | --- |
 | `delegate_exploration` | 在目标节点当前版本上发出 1–8 条方向。可按 `assigned_to` 指派成员，用 `operations` 逐项授权 `adopt`、`guide`、`route`。课题负责人或 Admin 可发出正式操作授权，限于指定子树、有效租约和从委派时起计算的授权期限。 |
 | `list_exploration` | 不带参数列出开启的课题，任务管理者还能看到有遗留障碍待决的课题。按 `task_id` 读取工单和事件，按 `work_id` 读取单工单时间线、定向消息、完整候选及裁决 `results`。每页默认 30 条，上限 100 条。工单用 `after_work_id` 翻页。事件和裁决各自使用 `since_id`，分别传入上一页的最后一个 `event_id` 或 `delivery_event`。 |
-| `claim_exploration`、`renew_exploration` | 操作者以自己的 `agent_id` 领取工单，可下调 `available_minutes` 和 `token_budget`。后续写入绑定工单、该实例与返回的 `epoch`。 |
-| `publish_exploration` | 记录发现、交接或结案。用 `target_work` 定向投递，`source_event` 保留来源，`obstacle` 将同目标版本、同障碍的求助归入一项裁决。迟报已裁决的障碍会随回执收到原裁决 `result`。可用 `tokens_used` 申报本次增加的用量。 |
+| `claim_exploration`、`renew_exploration` | 操作者凭自己的 `agent_id` 和实际 `model_id` 领取工单。点名领取和自动派单都要求 Host 当前分级为 S/A/B。已有租约可按原 `epoch` 交接。认领时可下调 `available_minutes`。后续写入绑定工单、该实例与返回的 `epoch`。 |
+| `publish_exploration` | 记录发现、卡点或交接。`blocked` 和 `complete` 记录报告并计入申报用量，保留当前租约。用 `handoff` 释放本轮租约。用 `target_work` 定向投递，`source_event` 保留来源，`obstacle` 将同目标版本、同障碍的求助归入一项裁决。迟报已裁决的障碍会随回执收到原裁决 `result`。可用 `tokens_used` 申报本次增加的用量。 |
+| `resume_exploration` | 课题负责人或 Admin 填写 `reason`，重开当前版本的已关闭工单，保留已有报告、候选、指派和用量。重开后，恢复待审的候选保留原 ID，并以新游标进入待决收件箱。 |
+| `close_exploration` | 课题负责人或 Admin 填写 `reason`，关闭单张普通工单。停止派发和候选评审，保留已有报告、稿件和用量。Goldbach 网关工单由焦点策略管理。 |
 | `check_exploration` | 在冻结目标上消耗一次验证配额。严格 Lean 编译通过的证据可标记为 `lean_verified`，引用保留原回执。 |
 | `submit_exploration_candidate`、`apply_exploration_candidate` | 候选保存作者、拆解、胶水与目标版本。默认由具名 Admin 在工作台展开候选，审阅后采用。显式获 `adopt` 授权的 Researcher 可携 `epoch` 在授权范围内执行自己本轮的开放叶候选。采用含非空 `min_tier` 的新子节点还需课题管理权限，Host 在编译前和最终写回时检查该权限。候选经严格 Lean 胶水检查后原子写入。 |
 | `review_exploration_candidate` | 负责人或 Admin 按 `work_id`、`candidate_id` 审阅当前稿，并填写 `review_note`。`action="return"` 退回原工单，`action="reject"` 将工单归档为 `REJECTED`。stdio 调用次数或时间预算耗尽后，候选评审会被拒绝，仍可用 `publish_exploration` 提交最终交接。时间线保留历次稿件、退回理由和 Lean 核验诊断。 |
@@ -316,7 +318,7 @@ MCP 工具指纹取角色可见工具按名称排序后的规范 JSON，以 SHA-
 
 普通候选进入同一待决收件箱。候选条目标记 `kind="candidate"`，包含作者、理由、`work_id` 和 `candidate_id`，与障碍条目共用 `first_event` 分页游标。持有采用权限的执行者交接或租约到期后，收件箱首次读到待审稿时为它分配新的游标，`candidate_id` 仍指向原稿。负责人手动退回后，研究者在原工单重新认领并按新 `epoch` 提交修订稿。Host 在胶水编译前和写入正式树前检查候选是否仍为当前稿。已退回、驳回或被新稿替代的版本只供查阅。关闭协同探索会归档待审候选，历史障碍仍可裁决。
 
-交接或租约到期后，累计用量达到工单上限的工单显示 `BUDGET_EXHAUSTED`。退回候选沿用原工单预算。正式操作授权届满的开放工单显示 `GRANT_EXPIRED`。继续同一方向时，Planner 可用 `delegate_exploration` 显式发出新一轮工单，重新指定预算与授权；重复委派仍在进行的相同方向返回原工单。
+工单 Token 用量仅作自报统计。升级前仅因预算耗尽而停下的有效工单恢复开放，有待审候选的工单进入审查队列。正式操作授权届满的开放工单显示 `GRANT_EXPIRED`。需要重新授予正式操作权限时，Planner 用 `delegate_exploration` 发出新工单。重复委派仍在进行的相同方向返回原工单。
 
 HTTP 工作台通过 `GET /api/tasks/<task_id>/explorations` 查询相同的列表与游标，通过 `POST /api/admin/explorations/<work_id>/candidates/<candidate_id>/adopt`（JSON 空对象）提交人工采用。课题负责人可通过 `POST /api/explorations/<work_id>/candidates/<candidate_id>/adopt` 或无 `epoch` 的 MCP 采用候选，两者均遵循在线探索候选采用策略。选择无需审批后，已有 `adopt` 授权的工单仍由执行者提交候选后显式采用；其余工单的新候选自动执行原有的版本检查和 Lean 核验。已提交的候选继续由有权限的人员处理。自动采用的胶水或独立子节点模板未通过核验时，回执包含 `candidate_id` 和 `adoption_error`，作者可在有效租约内提交修订。被替换、过期、或会移除既有分支的候选需遵循现有正式树的重拆审批流程。工单创建、归档及普通发现均不会新增合并义务。
 

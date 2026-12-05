@@ -2,15 +2,14 @@
 
 import base64
 import hashlib
-import json
 import re
-import subprocess
 import tempfile
 from pathlib import Path
 
-from .admission import IMAGE, PROBES, digest
+from .admission import PROBES, digest
 from .guard import check_lean_source
-from .verifier import LEAN_OPTIONS, _sandbox_timeouts, docker_task_volume
+from .verifier import LEAN_OPTIONS
+from .verifier_environment import compile_probes, run_container, verify_image_baseline
 
 
 COMMUNITY_PROBE = "Conjectures.Demo.ProofMeshBaseline"
@@ -18,17 +17,6 @@ CERT_MODULE = re.compile(r"Conjectures\.[A-Z][A-Za-z0-9]*\.[A-Z][A-Za-z0-9]*")
 DEPENDENCY = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*")
 KPROOF_MAGIC = b"KPRF\x01"
 MAX_KPROOF_BYTES = 8 * 1024 * 1024
-
-
-_IDENTITY_PROBE = """
-set -eu
-test "$(id -u)" -ne 0
-test ! -w .
-test ! -S /var/run/docker.sock
-test "$(cat lean-toolchain)" = "$1"
-test "$(sha256sum lake-manifest.json | cut -d' ' -f1)" = "$2"
-test "$(lake env lean --short-version)" = "${1##*:v}"
-"""
 
 
 _CERTIFICATE = """
@@ -65,27 +53,6 @@ leaf=/proofmesh-out/leaf.kproof
 "$checker" --export-kproof "$module" "$leaf"
 "$checker" --check-kproof "$module" "$statement" check "$leaf" "$@"
 """
-
-
-def _docker(image, args, *, timeout, memory, cpus, mounts=(), overlays=()):
-    if not isinstance(image, str) or not IMAGE.fullmatch(image):
-        raise ValueError("Goldbach verifier images must use an approved SHA-256 digest")
-    inner, kill_after, outer = _sandbox_timeouts(timeout)
-    command = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--read-only",
-               "--pids-limit", "128", "--cpus", str(cpus), "--memory", memory, "--memory-swap", memory,
-               "--ulimit", "fsize=268435456:268435456", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-               "--user", "1000:1000", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=256m"]
-    for host, guest, readonly in mounts:
-        command.extend(docker_task_volume(host, guest, readonly=readonly))
-    for host, guest in overlays:
-        command.extend(docker_task_volume(host, guest, readonly=True, shared=True))
-    command.extend((image, "timeout", f"--kill-after={kill_after}", str(inner), *args))
-    with tempfile.TemporaryFile() as log:
-        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=outer, check=False)
-        if result.returncode:
-            log.seek(0)
-            diagnostic = log.read(1024).decode("utf-8", errors="replace").strip()
-            raise ValueError(f"Goldbach container failed (exit {result.returncode}): {diagnostic}")
 
 
 def _read_artifact(path):
@@ -125,7 +92,7 @@ def certificate(verifier, source, module, statement, allowed_imports, *, overlay
             path.write_bytes(value.encode("utf-8"))
             path.chmod(0o644)
         mounts = [(path, f"/tmp/proofmesh-overlay-{i}") for i, path in enumerate(overlays)]
-        _docker(verifier.l1_image, ["lake", "env", "sh", "-c", _CERTIFICATE, "proofmesh-certificate", module,
+        run_container(verifier.l1_image, ["lake", "env", "sh", "-c", _CERTIFICATE, "proofmesh-certificate", module,
                                   module.replace(".", "/"), ":".join(guest for _, guest in mounts),
                                   f"--threads={verifier.l1_cpus}", *LEAN_OPTIONS],
                 timeout=verifier.l2_timeout, memory=verifier.l1_memory_limit, cpus=verifier.l1_cpus,
@@ -143,36 +110,12 @@ def certificate(verifier, source, module, statement, allowed_imports, *, overlay
                 kproof=base64.b64encode(proof).decode("ascii"), dependencies=dependencies)
 
 
-def verify_image_baseline(verifier, image, baseline):
-    if not isinstance(image, str) or not IMAGE.fullmatch(image):
-        raise ValueError("admission requires a Docker sandbox and an approved digest")
-    inspect = ["docker", "image", "inspect", image]
-    result = subprocess.run(inspect, capture_output=True, timeout=15, check=False)
-    if result.returncode:
-        subprocess.run(["docker", "pull", image], timeout=1800, check=True)
-        result = subprocess.run(inspect, capture_output=True, timeout=15, check=True)
-    metadata, = json.loads(result.stdout)
-    label = (metadata["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")
-    image_digest = image.partition("@")[2]
-    if label != baseline["goldbach_commit"] or not any(
-            ref.partition("@")[2] == image_digest for ref in metadata.get("RepoDigests", [])):
-        raise ValueError("container digest or revision does not match the pinned baseline")
-    _docker(image, ["sh", "-c", _IDENTITY_PROBE, "proofmesh-probe", baseline["lean_toolchain"],
-                    baseline["lake_manifest_sha256"]], timeout=30, memory=verifier.l1_memory_limit,
-            cpus=verifier.l1_cpus)
-
-
 def probe(verifier, baseline, *, advanced=False):
     if verifier.active_sandbox != "docker":
         raise ValueError("admission requires a Docker sandbox")
     verify_image_baseline(verifier, verifier.l1_image, baseline)
-    signature = "theorem proofMeshAdmission : True"
-    for name, imports in zip(PROBES, (("Mathlib",), ("Main", "Statements"), (COMMUNITY_PROBE,)), strict=True):
-        source = "".join(f"import {module}\n" for module in imports) + signature + " := by trivial\n"
-        result = verifier.verify(source, signature, allow_sorry=True, allowed_imports=imports)
-        if not result.ok or not result.compiler_checked:
-            raise ValueError(f"{name} compilation probe failed: {result.lean_error_digest}")
-    passed = dict.fromkeys(PROBES, True)
+    imports = (("Mathlib",), ("Main", "Statements"), (COMMUNITY_PROBE,))
+    passed = compile_probes(verifier, dict(zip(PROBES, imports, strict=True)))
     if advanced:
         module = "Conjectures.Demo.ProofMeshCertificateProbe"
         certificate(verifier, f"import Mathlib\n\ntheorem {module} : True := by trivial\n", module, "True", ["Mathlib"])

@@ -83,8 +83,9 @@ def test_research_and_planner_capture_respects_scope_and_quota(tmp_path):
             assert status == 200, result
             return [[c['work_id'] for c in item['candidates']] for item in result['sessions']]
         assert preview('researcher', sessions) == [[str(free)], [str(reserved), str(free)]]
+        assert preview('researcher', [agent('b', 'deepseek-flash'), agent('a', 'unknown')]) == [[], []]
         with authenticated_as('prover', 'a'):
-            assert service.claim_next_exploration('a', 'toy')['work_id'] == reserved
+            assert service.claim_next_exploration('a', 'toy', model_id="gpt-5.4")['work_id'] == reserved
         claim(service, 'b', free)
         orders(service, ['Spare'])
         assert preview('researcher', sessions) == [[], []]

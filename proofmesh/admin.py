@@ -134,7 +134,15 @@ class AdminSettings:
 
     @property
     def certificates_enabled(self):
-        return getattr(self.service.verifier, "certificates", None) is not None
+        verifier = self.service.verifier
+        if getattr(verifier, "certificates", None) is None:
+            return False
+        if not getattr(verifier, "admission_policy", None):
+            return True
+        try:
+            return verifier.policy().goldbach
+        except ValueError:
+            return False
 
     def validate(self, key, value):
         validate_value(key, value)
@@ -168,8 +176,9 @@ class AdminSettings:
     def snapshot(self):
         with self.lock:
             choices = CHOICES
-            certificate_paused = not self.certificates_enabled and self.goldbach_submit_format == "kproof"
-            if not self.certificates_enabled:
+            certificates_enabled = self.certificates_enabled
+            certificate_paused = not certificates_enabled and self.goldbach_submit_format == "kproof"
+            if not certificates_enabled:
                 formats = {"source": GOLDBACH_FORMATS["source"]}
                 if certificate_paused:
                     formats["kproof"] = "Lean 源码 + KProof（证书队列停用，上传暂停）"
@@ -182,7 +191,7 @@ class AdminSettings:
                 "goldbach_focus": focus,
                 "metacognition": self.service.metacognition_enabled,
                 "persistent": self.path is not None,
-                "advanced_worker_authorization": "advanced_worker_overrides" in self.owners,
+                "advanced_worker_authorization": certificates_enabled and "advanced_worker_overrides" in self.owners,
                 "controls": [dict(key=key, label=label, help=help_text, min=lower, max=upper,
                                   text=kind is str,
                                   choices=APPROVAL_CHOICES if key in APPROVAL_KEYS else choices.get(key),
@@ -309,6 +318,8 @@ class AdminSettings:
             raise ValueError("无效的高级 Verifier 授权")
         with self.lock:
             policy = self.service.verifier.policy()
+            if not policy.goldbach:
+                raise ValueError("高级 Verifier 授权需要 Goldbach 准入策略")
             if (worker in policy.advanced.get(member, ())) != expected:
                 raise StaleSetting("授权已由其他管理员更新，请重新载入后再保存")
             self.apply_override(key, {**self.current(key), f"{member}:{worker}": value})

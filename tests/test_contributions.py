@@ -138,6 +138,24 @@ def test_slots_current_impact_and_global_grouping(svc, monkeypatch):
     assert svc.get_task_credits("toy") == credits
 
 
+def test_efficiency_boards_group_model_case_and_unknown_harness(svc):
+    for node, model, harness, tokens in (
+        ("first", "GPT-5.4", "unknown", 20),
+        ("second", "gpt-5.4", "other", 30),
+    ):
+        svc.create_task(**{**TASK, "task_id": node, "root_node_id": node})
+        svc.claim_node(node, "solver", model_id=model, harness=harness)
+        svc.submit_proof(node, "solver", "by trivial", tokens_used=tokens)
+
+    board = svc.get_leaderboard()
+    model_row, = board["models"]
+    harness_row, = board["harnesses"]
+    assert model_row["model_id"] == "gpt-5.4"
+    assert harness_row["harness"] == "other"
+    for row in (model_row, harness_row):
+        assert (row["verified_leaves"], row["sessions"], row["self_reported_tokens"]) == (2, 2, 50)
+
+
 def test_handoff_dedup_and_version(tmp_path, monkeypatch):
     monkeypatch.delenv("PROOFMESH_L2_IMAGE", raising=False)
     for finisher, expected in [("bob", 1), ("alice:other", 0)]:

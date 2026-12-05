@@ -10,7 +10,7 @@ from functools import lru_cache
 from . import __version__
 from .attribution import canonical_member
 from .db import FAILURE_CLASSES, NOTE_KINDS, REPLAN_PROPOSAL_STATUSES, touch_presence
-from .exploration import handoff_only, research_session
+from .exploration import REPORT_CATEGORIES, handoff_only, research_session
 from .model_tiers import MODEL_TIERS, NODE_DIFFICULTIES
 from .service import ProofMeshService, agent_identifier, authenticated_as
 
@@ -55,17 +55,19 @@ PLANNER_TOOLS = {
 }
 RESEARCH_TOOLS = {
     "list_exploration": "Read enabled tasks, orders and peer evidence. Page orders with after_work_id and events with since_id. For the planner inbox, use decisions_only and page by first_event. Each work item's results page uses delivery_event as its since_id cursor. A former lease can read its own reported obstacle results during final handoff.",
-    "claim_next_exploration": "Lease the next eligible planner order, then a focused Goldbach order. Optionally restrict to one task. Use the returned work_id with list_exploration to read orders[0].direction.",
-    "claim_exploration": "Claim an alternative research direction and get a short-lived work-only bearer for a separate agent.",
+    "claim_next_exploration": "Lease the next eligible planner order, then a focused Goldbach order. Pass your actual model_id (tier B or higher). Optionally restrict to one task. Use the returned work_id with list_exploration to read orders[0].direction.",
+    "claim_exploration": "Claim an alternative research direction with your actual model_id (tier B or higher) and get a short-lived work-only bearer for a separate agent.",
     "read_exploration_context": "Read the active work holder's frozen Lean template, imports and hypotheses for node_id (default: work root). Page the subtree index with next_after_node_id as after_node_id.",
     "guide_exploration_node": "Update guidance or routing inside a preauthorized subtree at the expected version.",
     "renew_exploration": "Renew an active exploration within its original deadline.",
-    "publish_exploration": "Report evidence or a handoff, cite an event, deliver to a branch, or raise a shared obstacle for decision.",
+    "publish_exploration": "Record research findings or raise an obstacle for the Planner. Use handoff to release the current lease. Token usage is optional and recorded for statistics. The task owner or an Admin can end the entire order with close_exploration.",
     "check_exploration": "Run a budgeted Lean check against the research target without claiming a proof node.",
     "submit_exploration_candidate": "Preserve an immutable candidate decomposition for review.",
     "apply_exploration_candidate": "With epoch, apply your own candidate to an open leaf under an explicit execution grant. Without epoch, manager approval requires the Host approval policy.",
 }
 RESEARCH_PLANNER = {
+    "resume_exploration": "Task owner or Admin: reopen a closed non-gateway research order. Preserves work history and requires a current target. Give a reason.",
+    "close_exploration": "Task owner or Admin: close one non-gateway research order and record the reason. Ends dispatch and pending candidate review for this order.",
     "delegate_exploration": "Delegate 1–8 alternative research directions without changing the proof tree.",
     "review_exploration_candidate": "Return the latest candidate to its original work order for revision or reject it, recording the reason.",
     "resolve_exploration": "Record a decision on a shared research obstacle.",
@@ -117,7 +119,13 @@ def tool_definition(name):
         elif key == "directions":
             schema = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8}
         elif key == "category":
-            schema["enum"] = ["conjecture", "observation", "question", "checkpoint", "blocked", "complete", "handoff"]
+            schema["enum"] = list(REPORT_CATEGORIES)
+            schema["description"] = (
+                "conjecture: tentative idea; observation: finding or replication; question: request for input; "
+                "checkpoint: interim progress; blocked: current obstacle (use obstacle to request a decision); "
+                "complete: report a completed investigation. These six categories keep the lease active. "
+                "handoff: release the lease for candidate review or reassignment if budget and permissions allow."
+            )
         elif key == "child_specs":
             bounds = (2, 4) if name == "submit_refinement" else (0 if name in ("propose_replan", "replan_node") else 1, 8)
             schema = {"type": "array", "items": CHILD_SCHEMA, "minItems": bounds[0], "maxItems": bounds[1]}
@@ -170,7 +178,7 @@ def tool_definition(name):
                           "roll back or commit and leave the hard child open under the new minimum tier.")
         elif key == "keep_hole":
             schema = {"type": ["string", "null"], "description": "Optional hole name to lease immediately to the "
-                      "submitting agent as a hard child. Set available_minutes, max_verify_attempts and token_budget for the new lease; omitted limits use claim defaults. Read kept_claim for its template."}
+                      "submitting agent as a hard child. Set available_minutes and max_verify_attempts for the new lease; omitted limits use claim defaults. Read kept_claim for its template."}
         elif key == "default_difficulty":
             schema.update(enum=["chore", "normal"], description="Dispatch difficulty for every generated child.")
         elif key == "shared_prelude":
@@ -213,8 +221,8 @@ def tool_definition(name):
             schema = {"type": "integer", "minimum": 0, "maximum": 2**62,
                       "description": "Optional self-reported token count for contribution accounting."}
         elif key == "token_budget":
-            schema = {"type": "integer", "minimum": 1, "maximum": 2**63 - 1,
-                      "description": "Advisory token cap for your agent."}
+            schema = {"type": "integer", "deprecated": True,
+                      "description": "Legacy parameter. Accepted and ignored while token budgeting is disabled."}
         elif key == "failure_class":
             schema["enum"] = list(FAILURE_CLASSES)
         if param.default is inspect.Parameter.empty:
@@ -224,7 +232,7 @@ def tool_definition(name):
         if name in RESEARCH_TOOLS or name in RESEARCH_PLANNER:
             if key == "available_minutes":
                 schema["maximum"] = 1440
-            if key in ("token_budget", "tokens_used"):
+            if key == "tokens_used":
                 schema["maximum"] = 2**31 - 1
         fields[key] = schema
     return dict(name=name, description=DESCRIPTIONS[name], inputSchema=dict(

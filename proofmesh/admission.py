@@ -16,7 +16,9 @@ IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]{0,254}@sha256:[a-f0-9]{64}")
 TOOLCHAIN = re.compile(r"leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?")
 WORKER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 MEMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
-BASELINE_FIELDS = {"goldbach_commit": COMMIT, "lean_toolchain": TOOLCHAIN, "lake_manifest_sha256": SHA256}
+BASELINE_FIELDS = {"lean_toolchain": TOOLCHAIN, "lake_manifest_sha256": SHA256}
+PROJECT_REVISION = "project_revision"
+PROBE_MODULE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*")
 PROBES = ("mathlib", "grh", "community")
 
 
@@ -42,20 +44,34 @@ def _names(value, pattern, name):
     return frozenset(value)
 
 
+def parse_probes(value):
+    if not isinstance(value, dict) or not value:
+        raise ValueError("custom verifier probes must be a non-empty mapping of names to import lists")
+    for name, imports in value.items():
+        if name == "kproof" or not WORKER.fullmatch(name):
+            raise ValueError("invalid custom verifier probe name")
+        if not _names(imports, PROBE_MODULE, "probe imports"):
+            raise ValueError("custom verifier probes require at least one import")
+    return value
+
+
 class AdmissionPolicy:
     def __init__(self, path):
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         if (not isinstance(data, dict) or data.keys() - {"baseline", "images", "revoked_images",
-                                                        "advanced_workers", "session_seconds"}
+                                                        "advanced_workers", "session_seconds", "probes"}
                 or not {"baseline", "images"} <= data.keys()):
             raise ValueError("verifier policy requires baseline and images")
         baseline = data["baseline"]
-        if (not isinstance(baseline, dict) or baseline.keys() != BASELINE_FIELDS.keys()
+        self.goldbach = "probes" not in data
+        fields = {**BASELINE_FIELDS, "goldbach_commit" if self.goldbach else PROJECT_REVISION: COMMIT}
+        if (not isinstance(baseline, dict) or baseline.keys() != fields.keys()
                 or any(not isinstance(baseline[key], str) or not pattern.fullmatch(baseline[key])
-                       for key, pattern in BASELINE_FIELDS.items())):
+                       for key, pattern in fields.items())):
             raise ValueError("invalid verifier baseline")
         self.baseline = baseline
-        self.baseline_id = fingerprint(baseline)
+        self.probes = None if self.goldbach else parse_probes(data["probes"])
+        self.baseline_id = fingerprint(baseline if self.goldbach else dict(baseline=baseline, probes=self.probes))
         self.revoked = frozenset(image.partition("@")[2] for image in
                                  _names(data.get("revoked_images", []), IMAGE, "revoked_images"))
         self.images = frozenset(image for image in _names(data["images"], IMAGE, "images")
@@ -63,6 +79,8 @@ class AdmissionPolicy:
         advanced = data.get("advanced_workers", {})
         if not isinstance(advanced, dict) or any(not MEMBER.fullmatch(member) for member in advanced):
             raise ValueError("invalid advanced verifier members")
+        if advanced and not self.goldbach:
+            raise ValueError("advanced_workers requires a Goldbach verifier policy")
         self.advanced = {member: _names(workers, WORKER, "advanced_workers") for member, workers in advanced.items()}
         self.ttl = data.get("session_seconds", 3600)
         if type(self.ttl) is not int or not 60 <= self.ttl <= 86400:
@@ -70,8 +88,11 @@ class AdmissionPolicy:
 
     def describe(self, member_id, worker_id=None):
         allowed = self.advanced.get(member_id, ())
-        return dict(baseline=self.baseline, baseline_id=self.baseline_id, images=sorted(self.images),
+        description = dict(baseline=self.baseline, baseline_id=self.baseline_id, images=sorted(self.images),
                     advanced=worker_id in allowed if worker_id is not None else bool(allowed), session_seconds=self.ttl)
+        if self.probes is not None:
+            description["probes"] = self.probes
+        return description
 
     def has_current_grant(self, conn, member_id, worker_id, now):
         grants = conn.execute("""SELECT image FROM verifier_admissions
@@ -86,7 +107,7 @@ class AdmissionPolicy:
             raise PermissionError("verifier tier is not authorized")
         if baseline_id != self.baseline_id or not isinstance(image, str) or image not in self.images:
             raise PermissionError("verifier baseline or image is not approved")
-        required = set(PROBES) | ({"kproof"} if tier == "advanced" else set())
+        required = set(PROBES if self.goldbach else self.probes) | ({"kproof"} if tier == "advanced" else set())
         if not isinstance(probes, dict) or probes.keys() != required or any(value is not True for value in probes.values()):
             raise ValueError("required verifier probes did not pass")
         owner = conn.execute("SELECT member_id,backend,worker_version FROM verifier_workers WHERE worker_id=?",

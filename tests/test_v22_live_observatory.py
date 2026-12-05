@@ -322,7 +322,7 @@ def test_chromium_tabs_and_safe_invites(svc):
         svc.update_task_policy("first", exploration_enabled=True)
     with authenticated_as("planner", "lead"):
         wid, = svc.delegate_exploration("first", hole_id, "lead", ["Try a split"])["work_ids"]
-        lease = svc.claim_exploration(wid, "lead")
+        lease = svc.claim_exploration(wid, "lead", model_id="gpt-5.4")
         svc.submit_exploration_candidate(wid, "lead", lease["epoch"], "Review this candidate",
             [{"node_id": "step", "statement": "True"}], "by exact step")
     svc.create_task(**task("second", shared_prelude="abbrev BrowserImplication := True → True"))
@@ -337,6 +337,9 @@ def test_chromium_tabs_and_safe_invites(svc):
 def test_dashboard_responsive_contract():
     from proofmesh.dashboard import PAGE
 
+    hero = PAGE.split('\n.overview-hero {', 1)[1].split('}', 1)[0]
+    assert '100svh' in hero
+    assert '100dvh' not in hero
     assert 'viewport-fit=cover' in PAGE
     assert 'position:sticky' in PAGE
     assert '@media(max-width:900px)' in PAGE

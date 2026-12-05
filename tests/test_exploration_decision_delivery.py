@@ -32,7 +32,7 @@ def test_one_decision_reaches_closed_and_late_reporting_branches(tmp_path):
         for wid, member, token in [(a, "alice", keys["alice"]), (b, "dynamic", parent["token"]),
                                    (c, "carol", keys["carol"]), (unrelated, "bob", keys["bob"])]:
             agent = member + ":research"
-            lease = success(base, token, "claim_exploration", work_id=wid, agent_id=agent)
+            lease = success(base, token, "claim_exploration", work_id=wid, agent_id=agent, model_id="gpt-5.4")
             leases[wid] = lease["delegation_token"], dict(work_id=wid, epoch=lease["epoch"], agent_id=agent)
 
         def report(wid, obstacle, category="blocked"):
@@ -58,6 +58,8 @@ def test_one_decision_reaches_closed_and_late_reporting_branches(tmp_path):
         assert late["result"]["resolved_by"] == "lead" and "alternate bound" in late["result"]["resolution"]
 
         for wid in (a, b, c):
+            success(base, keys["lead"], "close_exploration", work_id=wid, agent_id="lead:main",
+                    reason="Shared obstacle resolved")
             scoped, args = leases[wid]
             assert discover(base, scoped)[0] == {"list_exploration", "publish_exploration"}
             reply = success(base, scoped, "list_exploration", work_id=wid, since_id=first["event_id"])
@@ -93,7 +95,7 @@ def test_same_obstacle_in_two_tasks_gets_independent_decisions(tmp_path):
             setup_task(svc, task_id)
             wid, = success(base, keys["lead"], "delegate_exploration", task_id=task_id, node_id=task_id + "Root",
                            agent_id="lead:main", directions=["Check estimate"])["work_ids"]
-            lease = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker:helper")
+            lease = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker:helper", model_id="gpt-5.4")
             token = lease["delegation_token"]
             report = success(base, token, "publish_exploration", work_id=wid, agent_id="worker:helper",
                              epoch=lease["epoch"], category="blocked", obstacle="shared", content="assessment")
@@ -116,7 +118,7 @@ def test_closed_task_discovery_and_scoped_presence(tmp_path):
         setup_task(svc)
         success(base, keys["lead"], "update_task_policy", task_id="toy", co_planners=["co"])
         wid, = orders(svc, ["check estimate"])
-        lease = success(base, keys["lead"], "claim_exploration", work_id=wid, agent_id="lead:helper")
+        lease = success(base, keys["lead"], "claim_exploration", work_id=wid, agent_id="lead:helper", model_id="gpt-5.4")
         scoped = lease["delegation_token"]
         for method in ("initialize", "ping", "tools/list"):
             assert request(base, "/mcp", rpc(method), scoped)[0] == 200
@@ -155,10 +157,13 @@ def test_reclaimed_order_returns_only_decisions_reported_by_each_lease(tmp_path)
         sessions = []
         for member, category in [("alice", "handoff"), ("bob", "blocked")]:
             agent = member + ":shift"
-            lease = success(base, keys[member], "claim_exploration", agent_id=agent, work_id=wid)
+            lease = success(base, keys[member], "claim_exploration", agent_id=agent, work_id=wid, model_id="gpt-5.4")
             token = lease["delegation_token"]
             report = success(base, token, "publish_exploration", agent_id=agent, work_id=wid, epoch=lease["epoch"],
                              category=category, content=member, obstacle=member + "'s question")
+            if category == "blocked":
+                success(base, token, "publish_exploration", agent_id=agent, work_id=wid, epoch=lease["epoch"],
+                        category="handoff", content="End shift")
             sessions.append((token, report["decision_id"]))
         for _, decision in sessions:
             success(base, keys["lead"], "resolve_exploration", agent_id="lead:main",
@@ -174,7 +179,7 @@ def test_directed_decisions_follow_the_receiving_lease_through_handoff(tmp_path)
     with mock_service(tmp_path / "directed.db") as svc, team_server(svc, tokens) as base:
         setup_task(svc)
         sender, recipient = orders(svc, ["Send questions", "Read decisions"])
-        alice = success(base, keys["alice"], "claim_exploration", work_id=sender, agent_id="alice:send")
+        alice = success(base, keys["alice"], "claim_exploration", work_id=sender, agent_id="alice:send", model_id="gpt-5.4")
 
         def send(question):
             report = success(base, alice["delegation_token"], "publish_exploration", work_id=sender,
@@ -183,7 +188,7 @@ def test_directed_decisions_follow_the_receiving_lease_through_handoff(tmp_path)
             return report["decision_id"]
 
         def take_shift(member):
-            return success(base, keys[member], "claim_exploration", work_id=recipient, agent_id=member + ":read")
+            return success(base, keys[member], "claim_exploration", work_id=recipient, agent_id=member + ":read", model_id="gpt-5.4")
 
         def handoff(member, lease):
             success(base, lease["delegation_token"], "publish_exploration", work_id=recipient,

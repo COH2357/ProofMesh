@@ -125,7 +125,7 @@ def test_task_credits_http_and_pruning(service):
 
 
 def test_budget_limits_and_lifecycle(service, monkeypatch):
-    for key, maximum in [("available_minutes", 10080), ("max_verify_attempts", 10000), ("token_budget", 2**63 - 1)]:
+    for key, maximum in [("available_minutes", 10080), ("max_verify_attempts", 10000)]:
         for invalid in (True, False, 0, maximum + 1, 3.5, "2"):
             with pytest.raises(ValueError):
                 service.claim_node("root", "a", **{key: invalid})
@@ -323,8 +323,9 @@ def test_stdio_budget_and_graceful_handoff(service, tmp_path, limit):
     tools = replies[1]["result"]["tools"]
     schema = next(t["inputSchema"] for t in tools if t["name"] == "claim_node")
     assert schema["required"] == ["node_id", "agent_id"]
-    for name in ("available_minutes", "max_verify_attempts", "token_budget"):
+    for name in ("available_minutes", "max_verify_attempts"):
         assert schema["properties"][name]["type"] == "integer" and schema["properties"][name]["minimum"] == 1
+    assert schema["properties"]["token_budget"]["deprecated"]
     if limit != "minutes":
         assert not replies[2]["result"]["isError"]
     for reply in replies[2 if limit == "minutes" else 3:-3]:

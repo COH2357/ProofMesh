@@ -25,7 +25,7 @@ def test_scoped_dag_context_matches_formal_claim_and_compiles(real_service):
         success(base, keys["admin"], "update_task_policy", task_id="toy", exploration_enabled=True)
         wid, alternate = success(base, keys["lead"], "delegate_exploration", task_id="toy", node_id="branch",
                                  agent_id="lead", directions=["use the hypothesis", "second approach"])["work_ids"]
-        lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent")
+        lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent", model_id="gpt-5.4")
         scoped = lease["delegation_token"]
         args = dict(work_id=wid, epoch=lease["epoch"], agent_id="alice:agent")
         context = success(base, scoped, "read_exploration_context", **args)
@@ -66,7 +66,7 @@ def test_context_pages_live_descendants_without_other_branch_or_proof_sources(tm
         with authenticated_as("planner", "lead"):
             wid, = svc.delegate_exploration("toy", "toy0", "lead", ["inspect children"])["work_ids"]
         with authenticated_as("prover", "alice"):
-            epoch = svc.claim_exploration(wid, "alice")["epoch"]
+            epoch = svc.claim_exploration(wid, "alice", model_id="gpt-5.4")["epoch"]
             read = svc.read_exploration_context
             first = read(wid, "alice", epoch, limit=1)
             cursor = first["next_after_node_id"]

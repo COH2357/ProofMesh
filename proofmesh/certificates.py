@@ -67,7 +67,9 @@ class CertificateQueue:
                      (task_id, merge_version, source_digest(source), policy.baseline_id, json.dumps(policy.baseline), now, *plan))
 
     def schedule(self, conn, task_id, merge_version, source):
-        self._schedule(conn, task_id, merge_version, source, self.pool.policy(), time.time())
+        policy = self.pool.policy()
+        if policy.goldbach:
+            self._schedule(conn, task_id, merge_version, source, policy, time.time())
 
     def claim(self, worker_id, *, member_id, session, paused=False):
         with self.db.transaction() as conn:
@@ -178,6 +180,8 @@ class CertificateQueue:
             expire_certificate_jobs(conn, now)
             job = conn.execute("SELECT status FROM certificate_jobs WHERE task_id=?", (task_id,)).fetchone()
             policy = self.pool.policy()
+            if not policy.goldbach:
+                raise ValueError("certificate export requires a Goldbach verifier policy")
             if job and (job["status"] == "CLAIMED" or job["status"] == "READY"):
                 raise FileExistsError("certificate is already running or ready")
             if job is None:

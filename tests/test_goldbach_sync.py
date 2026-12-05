@@ -43,14 +43,14 @@ def test_rotation_planner_priority_and_authoritative_stop(tmp_path, monkeypatch)
             assert sync.reconcile(svc, config) == dict(focused=["L-first"], retired=[], errors=[])
         with authenticated_as("prover", "alice"):
             assert len(svc.list_exploration("L-first")["orders"]) == 2
-            research = svc.claim_next_exploration("alice")
+            research = svc.claim_next_exploration("alice", model_id="gpt-5.4")
         claim = svc.claim_next_node("bob", model_id=MODEL)
         assert claim["task_id"] == research["task_id"] == "L-first"
         svc.save_checkpoint(claim["node_id"], "bob", note="working on induction")
         setup_task(svc)
         planner_work, = orders(svc, ["planner priority"])
         with authenticated_as("prover", "charlie"):
-            assert svc.claim_next_exploration("charlie")["work_id"] == planner_work
+            assert svc.claim_next_exploration("charlie", model_id="gpt-5.4")["work_id"] == planner_work
         assert svc.claim_next_node("dana", model_id=MODEL)["task_id"] == "toy"
         proved["L-first"] = True
         assert sync.reconcile(svc, config) == dict(focused=["L-next"], retired=["L-first"], errors=[])
@@ -77,8 +77,8 @@ def test_explicit_preference_falls_back_only_after_planner_work(tmp_path, monkey
         orders(svc, ["private"], assigned_to=None)
         assert svc.claim_next_node("one", model_id=MODEL, preferred_task_id="L-first")["task_id"] == "toy"
         with authenticated_as("prover", "two"):
-            assert svc.claim_next_exploration("two")["task_id"] == "toy"
-            assert svc.claim_next_exploration("two")["task_id"] == "L-first"
+            assert svc.claim_next_exploration("two", model_id="gpt-5.4")["task_id"] == "toy"
+            assert svc.claim_next_exploration("two", model_id="gpt-5.4")["task_id"] == "L-first"
         assert svc.claim_next_node("three", model_id=MODEL)["task_id"] == "L-first"
 
 
@@ -190,9 +190,9 @@ def test_automatic_research_dispatch_over_http_and_scope(tmp_path):
     with mock_service(tmp_path / "host.db") as svc, team_server(svc, tokens) as base:
         with authenticated_as("admin", "operator"), svc.db.transaction() as conn:
             sync.activate(conn, svc, "L-first", public_gap(gap("L-first")), "operator")
-        lease = success(base, keys["alice"], "claim_next_exploration", agent_id="alice:one")
+        lease = success(base, keys["alice"], "claim_next_exploration", agent_id="alice:one", model_id="gpt-5.4")
         assert lease["dispatched"] and lease["task_id"] == "L-first"
-        blocked = call(base, lease["delegation_token"], "claim_next_exploration", agent_id="alice:one")
+        blocked = call(base, lease["delegation_token"], "claim_next_exploration", agent_id="alice:one", model_id="gpt-5.4")
         assert blocked["error"]["code"] == -32003
 
 
@@ -211,7 +211,7 @@ def test_auto_claim_reads_direction_beyond_preview_page(tmp_path):
 
         preview = success(base, keys["alice"], "list_exploration", task_id="toy")["orders"]
         assert len(preview) == 30 and all(row["work_id"] != available for row in preview)
-        lease = success(base, keys["alice"], "claim_next_exploration", agent_id="alice:research")
+        lease = success(base, keys["alice"], "claim_next_exploration", agent_id="alice:research", model_id="gpt-5.4")
         assert lease["work_id"] == available
         for token in (keys["alice"], lease["delegation_token"]):
             detail = success(base, token, "list_exploration", work_id=lease["work_id"])
@@ -298,7 +298,7 @@ def test_unavailable_lease_status_preserves_live_focus_and_leases(tmp_path, monk
         sync.reconcile(svc, config)
         claim = svc.claim_next_node("bob", model_id=MODEL)
         with authenticated_as("prover", "alice"):
-            research = svc.claim_next_exploration("alice")
+            research = svc.claim_next_exploration("alice", model_id="gpt-5.4")
 
         checkout = tmp_path / "L-current"
         subprocess.run(["git", "init", "-q", str(checkout)], check=True)
@@ -363,7 +363,7 @@ def test_checkout_recovery_keeps_active_task_and_original_leases(tmp_path, monke
         assert sync.reconcile(svc, config) == healthy
         proof = svc.claim_next_node("bob", model_id=MODEL)
         with authenticated_as("prover", "alice"):
-            research = svc.claim_next_exploration("alice")
+            research = svc.claim_next_exploration("alice", model_id="gpt-5.4")
 
         checkout.rename(offline)
         report = sync.reconcile(svc, config)
@@ -425,8 +425,8 @@ def test_operator_at_research_limit_can_fall_back_to_proof_over_mcp(tmp_path):
         orders(svc, ["one", "two", "three"])
         with team_server(svc, tokens) as base:
             for suffix in ("one", "two"):
-                assert success(base, keys["alice"], "claim_next_exploration", agent_id="alice:" + suffix)["dispatched"]
-            assert not success(base, keys["alice"], "claim_next_exploration", agent_id="alice:three")["dispatched"]
+                assert success(base, keys["alice"], "claim_next_exploration", agent_id="alice:" + suffix, model_id="gpt-5.4")["dispatched"]
+            assert not success(base, keys["alice"], "claim_next_exploration", agent_id="alice:three", model_id="gpt-5.4")["dispatched"]
             assert success(base, keys["alice"], "claim_next_node", agent_id="alice:three", model_id=MODEL)["dispatched"]
 
 
@@ -487,10 +487,10 @@ def test_pausing_focus_preserves_planner_order_over_mcp(tmp_path, monkeypatch, t
     keys, tokens = roster(operator="planner", alice="prover", bob="prover")
     with mock_service(tmp_path / "host.db") as svc, team_server(svc, tokens) as base:
         sync.reconcile(svc, config)
-        auto = success(base, keys["bob"], "claim_next_exploration", agent_id="bob")
+        auto = success(base, keys["bob"], "claim_next_exploration", agent_id="bob", model_id="gpt-5.4")
         issued = success(base, keys["operator"], "delegate_exploration", task_id="L-first",
                          node_id=auto["node_id"], agent_id="operator", directions=["Investigate induction", "Check the base case"])
-        manual = success(base, keys["alice"], "claim_next_exploration", agent_id="alice")
+        manual = success(base, keys["alice"], "claim_next_exploration", agent_id="alice", model_id="gpt-5.4")
         assert issued["work_ids"][0] == manual["work_id"]
         policy = goldbach_policy.snapshot(svc.db)["value"]
         goldbach_policy.update(svc.db, policy, dict(policy, enabled=False))
@@ -509,15 +509,39 @@ def test_pausing_focus_preserves_planner_order_over_mcp(tmp_path, monkeypatch, t
         states = {order["work_id"]: order["status"] for order in visible["orders"]}
         assert states[manual["work_id"]] == "LEASED" and states[auto["work_id"]] == "FOCUS_PAUSED"
         assert svc.get_cluster_live(public=True)["online"]["role_counts"]["researcher"] == 1
-        next_manual = success(base, keys["bob"], "claim_next_exploration", agent_id="bob")
+        next_manual = success(base, keys["bob"], "claim_next_exploration", agent_id="bob", model_id="gpt-5.4")
         assert next_manual["work_id"] == issued["work_ids"][1]
-        assert not success(base, keys["bob"], "claim_next_exploration", agent_id="bob")["dispatched"]
+        assert not success(base, keys["bob"], "claim_next_exploration", agent_id="bob", model_id="gpt-5.4")["dispatched"]
         assert not success(base, keys["bob"], "claim_next_node", agent_id="bob", model_id=MODEL)["dispatched"]
 
         proved["L-first"] = True
         assert sync.reconcile(svc, config)["retired"] == ["L-first"]
         with authenticated_as("prover", "alice"), pytest.raises((ValueError, PermissionError)):
             svc.renew_exploration(**holder)
+
+
+def test_close_exploration_leaves_gateway_orders_dispatchable(tmp_path, monkeypatch):
+    config, _ = desk(tmp_path, monkeypatch, ["L-first"])
+    with mock_service(tmp_path / "host.db") as svc:
+        sync.reconcile(svc, config)
+        with authenticated_as("planner", "operator"):
+            issued = svc.list_exploration("L-first")["orders"]
+            automatic = issued[0]
+            manual, = svc.delegate_exploration("L-first", automatic["node_id"], "operator",
+                                               ["Try induction"])["work_ids"]
+
+            with pytest.raises(PermissionError, match="gateway lifecycle"):
+                svc.close_exploration(automatic["work_id"], "operator", "Pause this direction")
+            assert svc.close_exploration(manual, "operator", "Work finished")["status"] == "CLOSED"
+            timeline = svc.list_exploration(work_id=automatic["work_id"])
+            assert timeline["orders"][0]["status"] == "OPEN"
+            assert not any(e["kind"] == "closed" for e in timeline["events"])
+
+        with svc.db.transaction() as conn:
+            sync.pause_unselected(conn, {})
+        assert sync.reconcile(svc, config)["focused"] == ["L-first"]
+        with authenticated_as("prover", "alice"):
+            assert svc.claim_next_exploration("alice", model_id="gpt-5.4")["work_id"] == automatic["work_id"]
 
 
 @pytest.mark.parametrize("pause_during_compile", [False, True])
@@ -603,7 +627,7 @@ def test_matching_planner_name_and_tag_do_not_confer_gateway_origin(tmp_path, mo
             svc.update_task_policy("ordinary", exploration_enabled=True)
         issued = success(base, planner, "delegate_exploration", agent_id="goldbach-gateway:auto",
                          task_id="ordinary", node_id="ordinaryRoot", directions=["First", "Second"])["work_ids"]
-        manual = success(base, keys["alice"], "claim_next_exploration", agent_id="alice")
+        manual = success(base, keys["alice"], "claim_next_exploration", agent_id="alice", model_id="gpt-5.4")
         assert manual["work_id"] == issued[0]
         proof = success(base, keys["bob"], "claim_next_node", agent_id="bob", preferred_task_id="L-focus", model_id=MODEL)
         assert proof["task_id"] == "ordinary"
@@ -612,7 +636,7 @@ def test_matching_planner_name_and_tag_do_not_confer_gateway_origin(tmp_path, mo
         assert svc.get_task_overview("ordinary")["status"] == "ACTIVE"
         assert svc.get_task_overview("L-focus")["status"] == sync.STANDBY
         success(base, keys["alice"], "renew_exploration", work_id=issued[0], agent_id="alice", epoch=manual["epoch"])
-        assert success(base, keys["bob"], "claim_next_exploration", agent_id="bob")["work_id"] == issued[1]
+        assert success(base, keys["bob"], "claim_next_exploration", agent_id="bob", model_id="gpt-5.4")["work_id"] == issued[1]
         success(base, keys["bob"], "renew_lease", node_id=proof["node_id"], agent_id="bob")
 
 
@@ -1102,7 +1126,7 @@ def test_withdrawn_verdict_reselects_only_after_confirmation_and_new_lease(tmp_p
         assert sync.reconcile(svc, config)["focused"] == [key]
         proof = svc.claim_next_node("bob", model_id=MODEL)
         with authenticated_as("prover", "alice"):
-            research = svc.claim_next_exploration("alice")
+            research = svc.claim_next_exploration("alice", model_id="gpt-5.4")
         entry["proved"] = True
         assert sync.reconcile(svc, config) == dict(focused=[], retired=[key], errors=[])
         assert svc.get_task_overview(key)["status"] == sync.PROVED
@@ -1132,7 +1156,7 @@ def test_withdrawn_verdict_reselects_only_after_confirmation_and_new_lease(tmp_p
         with authenticated_as("prover", "alice"):
             with pytest.raises(PermissionError, match="active research lease"):
                 svc.renew_exploration(research["work_id"], "alice", research["epoch"])
-            assert svc.claim_next_exploration("alice")["work_id"] != research["work_id"]
+            assert svc.claim_next_exploration("alice", model_id="gpt-5.4")["work_id"] != research["work_id"]
 
 
 @pytest.mark.parametrize(("dispatch", "research", "change_while_retired"), [
@@ -1178,15 +1202,15 @@ def test_legacy_retirement_keeps_policy_disabled_until_admin_enables_research(tm
     config, _ = desk(tmp_path, monkeypatch, [key])
     with mock_service(tmp_path / "host.db") as svc, authenticated_as("admin", "operator"):
         sync.reconcile(svc, config)
-        old = svc.claim_next_exploration("operator")
+        old = svc.claim_next_exploration("operator", model_id="gpt-5.4")
         # Reproduce the stored state from before retirement recorded the local phase.
         svc.update_task_policy(key, dispatch_enabled=False, exploration_enabled=False)
         with svc.db.transaction() as conn:
             conn.execute("UPDATE tasks SET status=? WHERE task_id=?", (sync.PROVED, key))
         assert sync.reconcile(svc, config) == dict(focused=[], retired=[], errors=[])
         assert not svc.get_task_overview(key)["dispatch_enabled"]
-        assert not svc.claim_next_exploration("operator")["dispatched"]
+        assert not svc.claim_next_exploration("operator", model_id="gpt-5.4")["dispatched"]
         svc.update_task_policy(key, exploration_enabled=True)
         assert sync.reconcile(svc, config)["focused"] == [key]
         assert not svc.claim_next_node("operator", model_id=MODEL)["dispatched"]
-        assert svc.claim_next_exploration("operator")["work_id"] != old["work_id"]
+        assert svc.claim_next_exploration("operator", model_id="gpt-5.4")["work_id"] != old["work_id"]

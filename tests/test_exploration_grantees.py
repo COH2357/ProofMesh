@@ -30,11 +30,11 @@ def test_formal_grantee_registration(tmp_path):
         with svc.db.transaction(write=False) as conn:
             assert conn.execute("SELECT COUNT(*) FROM explorations").fetchone()[0] == 1
         worker = svc.redeem_invite(invite["code"], "future")
-        success(base, worker["token"], "claim_exploration", work_id=open_order, agent_id="future:agent")
+        success(base, worker["token"], "claim_exploration", work_id=open_order, agent_id="future:agent", model_id="gpt-5.4")
         for member in ("lead", "admin", "alice", "future"):
             (wid,) = orders(svc, ["Formal " + member], assigned_to=member, operations=["guide"])
             success(base, worker["token"] if member == "future" else keys[member],
-                    "claim_exploration", work_id=wid, agent_id=member + ":formal")
+                    "claim_exploration", work_id=wid, agent_id=member + ":formal", model_id="gpt-5.4")
 
 
 @pytest.mark.parametrize("claim_before_revocation", [False, True])
@@ -48,13 +48,13 @@ def test_revoked_formal_assignment_can_be_replaced_by_ordinary_work(tmp_path, cl
         with pytest.raises(ValueError, match="duplicate research direction"):
             orders(svc, direction, assigned_to="bob", operations=[])
         if claim_before_revocation:
-            lease = success(base, alice["token"], "claim_exploration", work_id=old, agent_id="alice:agent")
+            lease = success(base, alice["token"], "claim_exploration", work_id=old, agent_id="alice:agent", model_id="gpt-5.4")
         svc.revoke_member_token(alice["token_id"])
         new, = orders(svc, direction, assigned_to="bob", operations=[])
         assert new != old and orders(svc, direction, assigned_to="bob") == [new]
         with authenticated_as("planner", "lead"):
             assert svc.list_exploration(work_id=old)["orders"][0]["status"] == "GRANT_EXPIRED"
-        fresh = success(base, keys["bob"], "claim_exploration", work_id=new, agent_id="bob:agent")
+        fresh = success(base, keys["bob"], "claim_exploration", work_id=new, agent_id="bob:agent", model_id="gpt-5.4")
         denied = call(base, keys["bob"], "guide_exploration_node", work_id=new, agent_id="bob:agent",
                       epoch=fresh["epoch"], node_id="toyRoot", version=1, guidance="Change route")
         assert denied["error"]["code"] == -32003
@@ -75,7 +75,7 @@ def test_claimed_ordinary_order_can_be_reassigned_after_revocation(tmp_path, rep
         alice = svc.redeem_invite(svc.create_invite()["code"], "alice")
         direction = dict(task_id="toy", node_id="toyRoot", agent_id="lead:main", directions=["Estimate the error"])
         old, = success(base, keys["lead"], "delegate_exploration", **direction, assigned_to="alice")["work_ids"]
-        lease = success(base, alice["token"], "claim_exploration", work_id=old, agent_id="alice:agent")
+        lease = success(base, alice["token"], "claim_exploration", work_id=old, agent_id="alice:agent", model_id="gpt-5.4")
         success(base, alice["token"], "publish_exploration", work_id=old, agent_id="alice:agent",
                 epoch=lease["epoch"], content="Partial estimate", tokens_used=7)
         assert request(base, f"/api/admin/tokens/{alice['token_id']}/revoke", {}, keys["admin"])[0] == 200
@@ -90,7 +90,7 @@ def test_claimed_ordinary_order_can_be_reassigned_after_revocation(tmp_path, rep
         assert (order["status"], order["epoch"], order["assigned_to"], order["tokens_used"]) == ("SUPERSEDED", 1, "alice", 7)
         history = [(e["event_id"], e["kind"], e["tokens_used"]) for e in archived["events"]]
         assert history == [(e["event_id"], e["kind"], e["tokens_used"]) for e in before["events"]]
-        assert success(base, keys["bob"], "claim_exploration", work_id=new, agent_id="bob:agent")["work_id"] == new
+        assert success(base, keys["bob"], "claim_exploration", work_id=new, agent_id="bob:agent", model_id="gpt-5.4")["work_id"] == new
 
 
 def test_named_ordinary_assignment_rejects_typo_and_can_correct_legacy_order(tmp_path):
@@ -154,7 +154,7 @@ def test_formal_lease_rechecks_membership_after_member_registration_changes(tmp_
             options = dict(assigned_to="alice", operations=["guide"])
             wid, = orders(svc, ["Formal"], **options)
             instance = dict(work_id=wid, agent_id="alice:agent")
-            lease = success(base, keys["alice"], "claim_exploration", **instance)
+            lease = success(base, keys["alice"], "claim_exploration", **instance, model_id="gpt-5.4")
             held = dict(**instance, epoch=lease["epoch"])
             guidance = dict(node_id="toyRoot", version=1)
             success(base, lease["delegation_token"], "guide_exploration_node", **held, **guidance, guidance="First plan")
@@ -182,7 +182,7 @@ def test_formal_lease_rechecks_membership_after_member_registration_changes(tmp_
             assert fresh != wid
             handoff = call(base, replacement, "publish_exploration", **held, category="handoff", content="Final notes")
             assert handoff["error"]["code"] == -32003
-            fresh_lease = success(base, replacement, "claim_exploration", work_id=fresh, agent_id="alice:agent")
+            fresh_lease = success(base, replacement, "claim_exploration", work_id=fresh, agent_id="alice:agent", model_id="gpt-5.4")
             success(base, replacement, "guide_exploration_node", work_id=fresh, agent_id="alice:agent",
                     epoch=fresh_lease["epoch"], **guidance, guidance="Second plan")
             root, = svc.get_task_overview("toy")["nodes"]
@@ -195,7 +195,7 @@ def test_static_parent_downgrade_invalidates_scoped_token(tmp_path):
         with team_server(svc, tokens) as base:
             setup_task(svc)
             (wid,) = orders(svc, ["Collect evidence"])
-            lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent")
+            lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent", model_id="gpt-5.4")
         tokens[keys["alice"]]["role"] = "draft_verifier"
         with team_server(svc, tokens) as base:
             assert request(base, "/mcp", rpc("tools/list"), lease["delegation_token"])[0] == 401
@@ -236,7 +236,7 @@ def test_authenticated_parent_and_child_share_final_handoff_deadline(tmp_path, m
     with mock_service(tmp_path / "board.db") as svc, team_server(svc, tokens) as base:
         setup_task(svc)
         (wid,) = orders(svc, ["Open"])
-        lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent")
+        lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice:agent", model_id="gpt-5.4")
         args = dict(work_id=wid, agent_id="alice:agent", epoch=1, content="late update", category="handoff")
         now = lease["expires_at"] + exploration.HANDOFF_GRACE_SECONDS
         monkeypatch.setattr(exploration, "time", SimpleNamespace(time=lambda: now))
@@ -250,7 +250,7 @@ def test_revocation_ends_handoff_even_for_same_named_local_operator(tmp_path):
         setup_task(svc)
         (wid,) = orders(svc, ["Open"])
         worker = svc.redeem_invite(svc.create_invite()["code"], "worker")
-        lease = success(base, worker["token"], "claim_exploration", work_id=wid, agent_id="worker:agent")
+        lease = success(base, worker["token"], "claim_exploration", work_id=wid, agent_id="worker:agent", model_id="gpt-5.4")
         svc.revoke_member_token(worker["token_id"])
         assert request(base, "/mcp", rpc("tools/list"), lease["delegation_token"])[0] == 401
         with authenticated_as("prover", "worker"), pytest.raises(PermissionError, match="window expired"):
@@ -258,7 +258,7 @@ def test_revocation_ends_handoff_even_for_same_named_local_operator(tmp_path):
 
 
 @pytest.mark.parametrize("final_report_first", [True, False])
-def test_successive_leases_can_each_report_their_awarded_budget(tmp_path, monkeypatch, final_report_first):
+def test_successive_leases_can_each_report_above_legacy_budget(tmp_path, monkeypatch, final_report_first):
     with mock_service(tmp_path / "board.db") as svc:
         setup_task(svc)
         wid, = orders(svc, ["estimate"], token_budget=120)
@@ -268,41 +268,32 @@ def test_successive_leases_can_each_report_their_awarded_budget(tmp_path, monkey
         with authenticated_as("prover", "alice"):
             svc.publish_exploration(wid, "alice:agent", 1, "initial work", tokens_used=20)
         now = first["expires_at"]
-        with pytest.raises(ValueError, match="token_budget"):
-            claim(svc, "bob", wid, token_budget=41)
-        second = claim(svc, "bob", wid)
-        assert second["epoch"] == 2 and second["token_budget"] == 40
-        reports = [("alice", 1, 60), ("bob", 2, 40)]
+        second = claim(svc, "bob", wid, token_budget=41)
+        assert second["epoch"] == 2 and second["token_budget"] is None
+        reports = [("alice", 1, 160), ("bob", 2, 140)]
         for member, epoch, usage in reports if final_report_first else reversed(reports):
             with authenticated_as("prover", member):
                 svc.publish_exploration(wid, member + ":agent", epoch, "finished", category="handoff", tokens_used=usage)
         with authenticated_as("planner", "lead"):
             row, = svc.list_exploration(work_id=wid)["orders"]
-            assert row["tokens_used"] == 120 and row["status"] == "BUDGET_EXHAUSTED"
+            assert row["tokens_used"] == 320 and row["status"] == "OPEN"
         with svc.db.transaction(write=False) as conn:
-            assert conn.execute("SELECT status FROM explorations WHERE work_id=?", (wid,)).fetchone()[0] == "BUDGET_EXHAUSTED"
+            assert conn.execute("SELECT status FROM explorations WHERE work_id=?", (wid,)).fetchone()[0] == "OPEN"
 
 
-@pytest.mark.parametrize("send_final", [True, False])
-def test_outstanding_reservations_release_on_final_handoff_or_expiry(tmp_path, monkeypatch, send_final):
+def test_outstanding_legacy_reservation_does_not_block_claim(tmp_path, monkeypatch):
     with mock_service(tmp_path / "board.db") as svc:
         setup_task(svc)
-        wid, = orders(svc, ["estimate"], token_budget=100)
+        wid, = orders(svc, ["estimate"])
         now = 1_000.0
         monkeypatch.setattr(exploration, "time", SimpleNamespace(time=lambda: now))
-        svc.db.lease_ttl = 10
-        now = claim(svc, "alice", wid, token_budget=30)["expires_at"]
-        now = claim(svc, "bob", wid)["expires_at"]
-        with pytest.raises(ValueError, match="reserved for final handoff"):
-            claim(svc, "carol", wid)
-        if send_final:
-            with authenticated_as("prover", "alice"):
-                svc.publish_exploration(wid, "alice:agent", 1, "finished", category="handoff", tokens_used=4)
-            expected = 26
-        else:
-            now = 1_010.0 + exploration.HANDOFF_GRACE_SECONDS
-            expected = 30
-        assert claim(svc, "carol", wid)["token_budget"] == expected
+        first = claim(svc, "alice", wid)
+        with svc.db.transaction() as conn:
+            conn.execute("UPDATE explorations SET token_budget=100,claimed_budget=100 WHERE work_id=?", (wid,))
+            conn.execute("""UPDATE exploration_events SET content=json_set(content,'$.token_budget',100)
+                            WHERE work_id=? AND kind='claimed'""", (wid,))
+        now = first["expires_at"]
+        assert claim(svc, "bob", wid)["epoch"] == 2
 
 
 def test_formal_expiry_caps_late_claim_renewal_and_concurrency(tmp_path, monkeypatch):
@@ -333,7 +324,7 @@ def test_formal_expiry_caps_late_claim_renewal_and_concurrency(tmp_path, monkeyp
         assert claim(svc, "bob", other)["epoch"] == 1
 
 
-def test_legacy_local_lease_reserves_through_renewed_handoff_deadline(tmp_path, monkeypatch):
+def test_legacy_local_lease_keeps_renewed_handoff_deadline(tmp_path, monkeypatch):
     with mock_service(tmp_path / "board.db") as svc:
         setup_task(svc)
         wid, = orders(svc, ["estimate"], token_budget=100)
@@ -348,7 +339,7 @@ def test_legacy_local_lease_reserves_through_renewed_handoff_deadline(tmp_path, 
         with svc.db.transaction() as conn:
             conn.execute("DELETE FROM exploration_grants WHERE work_id=? AND epoch=1", (wid,))
         now = expires
-        assert claim(svc, "bob", wid)["token_budget"] == 30
+        assert claim(svc, "bob", wid)["epoch"] == 2
         now = expires + exploration.HANDOFF_GRACE_SECONDS - 1
         with authenticated_as("prover", "alice"):
             svc.publish_exploration(wid, "alice:agent", 1, "final usage", category="handoff", tokens_used=70)

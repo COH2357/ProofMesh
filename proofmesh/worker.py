@@ -30,6 +30,7 @@ from .admission import AdmissionPolicy, validate_host_url
 from .local_config import DEFAULT_CONFIG_PATHS, add_l1_options, add_local_options, load_verifier_config, resolve_local_paths
 from .import_gap import NoRedirect
 from . import goldbach
+from .verifier_environment import probe_custom_environment, verify_image_baseline
 from .overlays import OverlayCache, cached_overlays, overlay_profile, sha256
 from .updater import build_upgrade_spec, is_newer_version, normalize_version, perform_upgrade
 from .verifier import Verifier, VerifyResult, _sandbox_timeouts, compile_lease, lean_overlays
@@ -185,7 +186,7 @@ class VerifierWorker:
             if budget and configured_lifetime <= budget:
                 raise CertificateSessionTooShort(configured_lifetime, budget)
             try:
-                probes = goldbach.probe(self.verifier, policy["baseline"], advanced=tier == "advanced")
+                probes = self._probe_admission(policy, tier)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 if self.admission != "auto" or tier != "advanced":
                     raise
@@ -196,15 +197,20 @@ class VerifierWorker:
                 if self._grant and self._grant_tier == "shared" and now < self._renew_grant_at:
                     return {"session": self._grant}, self._grant_tier
                 tier, budget = "shared", 0
-                probes = goldbach.probe(self.verifier, policy["baseline"], advanced=False)
+                probes = self._probe_admission(policy, "shared")
             try:
                 return self._issue_grant(policy, tier, budget, probes)
             except CertificateSessionTooShort as exc:
                 if self.admission != "auto":
                     raise
                 LOG.warning("%s. Continuing shared verification.", exc)
-                probes = goldbach.probe(self.verifier, policy["baseline"], advanced=False)
+                probes = self._probe_admission(policy, "shared")
                 return self._issue_grant(policy, "shared", 0, probes)
+
+    def _probe_admission(self, policy, tier):
+        if "probes" in policy:
+            return probe_custom_environment(self.verifier, policy["baseline"], policy["probes"])
+        return goldbach.probe(self.verifier, policy["baseline"], advanced=tier == "advanced")
 
     def _issue_grant(self, policy, tier, budget, probes):
         self._heartbeat()
@@ -253,7 +259,7 @@ class VerifierWorker:
             if policy and image in policy.images:
                 identity = (image, policy.baseline_id)
                 if identity not in self._verified_images:
-                    goldbach.verify_image_baseline(self.verifier, image, policy.baseline)
+                    verify_image_baseline(self.verifier, image, policy.baseline)
                     self._verified_images.add(identity)
                 capabilities[field + "_baseline_id"] = policy.baseline_id
                 capabilities[field + "_image"] = image

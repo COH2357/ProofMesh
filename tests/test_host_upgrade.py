@@ -180,7 +180,7 @@ def test_final_handoff_finishes_before_stop(tmp_path, monkeypatch):
             return publish(**args)
 
         with operating_host(service, tmp_path / "control", tokens) as base, control(tmp_path / "control") as command:
-            lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice")
+            lease = success(base, keys["alice"], "claim_exploration", work_id=wid, agent_id="alice", model_id="gpt-5.4")
             delegated = lease["delegation_token"]
             success(base, keys["admin"], "update_task_policy", task_id="toy", exploration_enabled=False)
             args = dict(work_id=wid, agent_id="alice", epoch=lease["epoch"], content="next step", category="handoff")

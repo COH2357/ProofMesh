@@ -251,6 +251,13 @@ def test_dashboard_dom_integrity():
     assert CLI_INSTALL in PAGE
     assert CLI_INSTALL.startswith("python3 -m pip install --no-deps ")
     docs = Path(__file__).resolve().parents[1] / "docs"
+    title = "【研究型 Planner 通用调度提示词】"
+    guide = (docs / "ROLE_GUIDES.md").read_text(encoding="utf-8")
+    guidance = title + guide.split(title, 1)[1].split("【第 2 步", 1)[0].rstrip()
+    planner_prompt = prompt.split("if (planner) {", 1)[1].split("if (PM_METACOGNITION)", 1)[0]
+    for line in guidance.splitlines():
+        if line:
+            assert f"'{line}'" in planner_prompt
     for name in ("ROLE_GUIDES.md", "MEMBER_ONBOARDING.md"):
         assert CLI_INSTALL.replace("python3 ", "python ", 1) in (docs / name).read_text(encoding="utf-8")
 

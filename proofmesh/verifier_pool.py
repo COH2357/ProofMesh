@@ -430,6 +430,8 @@ class RemoteVerifier(VerificationChecks):
             policy = AdmissionPolicy(self.admission_policy)
         except (OSError, ValueError) as exc:
             raise ValueError("verifier admission policy is invalid or unreadable") from exc
+        if not policy.goldbach:
+            return policy
         for pair, enabled in self.advanced_worker_overrides.items():
             member, _, worker = pair.partition(":")
             workers = policy.advanced.get(member, frozenset())

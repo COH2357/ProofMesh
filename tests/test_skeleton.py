@@ -1,5 +1,6 @@
 """Named skeleton holes, collaborative dispatch, and real Lean closure checks."""
 
+import json
 import os
 import secrets
 import shutil
@@ -220,6 +221,29 @@ def test_real_lean_replan_only_dispatches_retained_skeleton_hole(real_service, m
     assert not blocked["dispatched"] and blocked["blocked_by_skeleton_scope"] == 1
 
 
+@pytest.mark.parametrize("model", ["deepseek-flash", "unknown"])
+def test_replanned_hole_loses_old_receipt_eligibility(tmp_path, model):
+    with closing(ProofMeshDB(tmp_path / "mesh.db")) as db:
+        service = ProofMeshService(db, Verifier("mock"))
+        start(service)
+        receipt = service.submit_skeleton("root", "strong", SKELETON, lease_epoch=1, submission_id="split")
+        replanned, intact = [hole["node_id"] for hole in receipt["holes"]]
+        service.replan_node(replanned)
+        assert [node["node_id"] for node in service.get_dispatch_queue(model_id=model)["queue"]] == [intact]
+        assert service.claim_next_node("worker", model_id=model)["node_id"] == intact
+        blocked = service.claim_next_node("worker", model_id=model)
+        assert not blocked["dispatched"] and blocked["blocked_by_skeleton_scope"] == 1
+        with authenticated_as("planner", "worker"):
+            with pytest.raises(PermissionError, match="submit_skeleton"):
+                service.claim_node(replanned, "worker", model_id=model)
+            service.force_release_node(intact)
+            service.set_node_routing(intact, min_tier="A")
+            with pytest.raises(PermissionError, match="node requires model tier >= A"):
+                service.claim_node(intact, "worker", model_id=model)
+        with db.transaction(write=False) as conn:
+            assert conn.execute("SELECT lease_epoch FROM nodes WHERE node_id=?", (replanned,)).fetchone()[0] == 0
+
+
 def test_real_lean_free_variable_rejected_atomically(real_service):
     service = real_service
     start(service, "∀ n : Nat, n = n")
@@ -317,6 +341,35 @@ def test_keep_hole_replaces_authenticated_lease_at_quota(tmp_path):
             assert [tuple(row) for row in sessions] == [("root", "DECOMPOSED"), (kept["node_id"], "ACTIVE")]
 
 
+@pytest.mark.parametrize("role", ["planner", "admin"])
+def test_mcp_manual_takeover_can_keep_higher_floor_hole(tmp_path, role):
+    with closing(ProofMeshDB(tmp_path / "mesh.db")) as db:
+        service = ProofMeshService(db, Verifier("mock"))
+        service.create_task(MODULE, GOAL, task_id="toy", root_node_id="root")
+        service.set_node_routing("root", min_tier="S")
+
+        def call(name, **arguments):
+            request = dict(jsonrpc="2.0", id=1, method="tools/call",
+                           params=dict(name=name, arguments=dict(agent_id="operator", **arguments)))
+            response = dispatch(service, request, member_id="operator", role=role)
+            assert "error" not in response, response
+            result = response["result"]
+            assert not result["isError"], result
+            return json.loads(result["content"][0]["text"])
+
+        claim = call("claim_node", node_id="root", model_id="gpt-6-sol")
+        args = dict(node_id="root", skeleton_proof=SKELETON, lease_epoch=claim["lease_epoch"],
+                    submission_id="split", keep_hole="rightSide")
+        result = call("submit_skeleton", **args)
+        kept = result["kept_claim"]
+        replay = call("submit_skeleton", **args)["kept_claim"]
+        assert (replay["node_id"], replay["lease_epoch"]) == (kept["node_id"], kept["lease_epoch"])
+        nodes = {node["node_id"]: node for node in service.get_task_overview("toy")["nodes"]}
+        assert nodes["root"]["status"] == "DECOMPOSED"
+        hole = nodes[kept["node_id"]]
+        assert (hole["status"], hole["min_tier"], hole["claimed_by"]) == ("LEASED", "S", "operator")
+
+
 @pytest.mark.parametrize("second", ["LOCAL_STUCK", "TACTIC_TIMEOUT", "OOM_BLOWUP"])
 def test_chore_two_failed_leases_escalate_to_strong(tmp_path, second):
     with closing(ProofMeshDB(tmp_path / "mesh.db")) as db:
@@ -352,6 +405,40 @@ def test_chore_escalation_is_versioned_and_replan_wins(tmp_path, checked_failure
         result = service.report_failure("root", "peer", "TACTIC_TIMEOUT", "second stuck lease")
         assert result["status"] == "NEEDS_REPLAN" and result["min_tier"] is None
         assert not result["escalated"] and "escalated_min_tier" not in result
+
+
+def test_escalation_raises_explicit_c_floor(tmp_path):
+    with closing(ProofMeshDB(tmp_path / "mesh.db")) as db:
+        service = ProofMeshService(db, Verifier("mock"))
+        start(service, "True ∧ True")
+        receipt = service.submit_skeleton("root", "strong", ONE, lease_epoch=1, submission_id="split")
+        hole, = receipt["holes"]
+        node_id = hole["node_id"]
+        service.set_node_routing(node_id, min_tier="C")
+        for worker, model in [("first", "deepseek-flash"), ("second", "unknown")]:
+            assert service.claim_next_node(worker, model_id=model)["node_id"] == node_id
+            result = service.report_failure(node_id, worker, "LOCAL_STUCK", "stuck")
+        assert result["escalated"] and result["min_tier"] == "A"
+        assert service.claim_next_node("third", model_id="deepseek-flash")["blocked_by_min_tier"] == 1
+        assert service.claim_next_node("strong", model_id="gpt-6.2-astra")["node_id"] == node_id
+
+
+def test_model_demotion_during_split_blocks_commit_and_kept_lease(tmp_path, monkeypatch):
+    with closing(ProofMeshDB(tmp_path / "mesh.db")) as db:
+        service = ProofMeshService(db, Verifier("mock"))
+        start(service)
+        verify = service.verifier.verify
+
+        def demote(*args, **kwargs):
+            service.tier_overrides = {"gpt-6.2-astra": "C"}
+            return verify(*args, **kwargs)
+
+        monkeypatch.setattr(service.verifier, "verify", demote)
+        with pytest.raises(PermissionError, match="Only tiers S and A"):
+            service.submit_skeleton("root", "strong", SKELETON, lease_epoch=1, submission_id="split",
+                                    keep_hole="rightSide", keep_fallback="open")
+        root, = service.get_task_overview("toy")["nodes"]
+        assert root["status"] == "LEASED" and root["claimed_by"] == "strong"
 
 
 def test_delayed_submission_cannot_consume_reacquired_lease(tmp_path, monkeypatch):
@@ -416,7 +503,7 @@ def test_new_kept_budget_and_direct_handoff(tmp_path):
         assert result["holes"] == [dict(hole_name="h", node_id=kept["node_id"])]
         budget = kept["budget"]
         assert budget["remaining_seconds"] <= 60 and budget["session_deadline_at"] is not None
-        assert budget["max_verify_attempts"] == 1 and budget["token_budget"] == 23
+        assert budget["max_verify_attempts"] == 1 and budget["token_budget"] is None
 
 
 def test_real_lean_hole_identifier_and_nested_have(real_service):

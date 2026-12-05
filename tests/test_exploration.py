@@ -1,7 +1,10 @@
 """Alternative research routes, delegation isolation, and atomic adoption."""
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -9,6 +12,7 @@ from urllib.error import HTTPError
 
 import pytest
 
+from proofmesh import clients
 from proofmesh.service import authenticated_as
 from suite_helpers import mock_service
 from test_mcp_and_merger import http, rpc
@@ -31,9 +35,9 @@ def orders(service, directions, **options):
         return service.delegate_exploration("toy", "toyRoot", "lead:main", directions, **options)["work_ids"]
 
 
-def claim(service, worker, work_id, **options):
+def claim(service, worker, work_id, *, model_id="gpt-5.4", **options):
     with authenticated_as("prover", worker):
-        return service.claim_exploration(work_id, worker + ":agent", **options)
+        return service.claim_exploration(work_id, worker + ":agent", model_id=model_id, **options)
 
 
 def candidate(service, worker, work_id, child):
@@ -64,10 +68,52 @@ def test_new_task_exploration_default(tmp_path):
                 assert created["owner_planner"] == member and created["exploration"]["enabled"]
             ids = success(base, keys["lead"], "delegate_exploration", task_id="lead", node_id="leadRoot",
                           agent_id="lead", directions=["Try induction"])["work_ids"]
-            assert success(base, keys["peer"], "claim_exploration", work_id=ids[0], agent_id="peer")["epoch"] == 1
+            assert success(base, keys["peer"], "claim_exploration", work_id=ids[0], agent_id="peer", model_id="gpt-5.4")["epoch"] == 1
             success(base, keys["operator"], "update_task_policy", task_id="lead", exploration_enabled=False)
             assert not svc.get_task_overview("lead")["exploration"]["enabled"]
             assert not svc.create_task(**task("ownerless"))["exploration"]["enabled"]
+
+
+def test_exploration_claims_use_live_tiers_and_preserve_handoff(tmp_path):
+    keys, tokens = roster(lead="planner", operator="admin", peer="prover")
+    with mock_service(tmp_path / "tiers.db") as service, team_server(service, tokens) as base:
+        setup_task(service)
+        first, _ = orders(service, ["First approach", "Second approach"], token_budget=100)
+        agent = "peer:research"
+
+        def direct(**model):
+            return call(base, keys["peer"], "claim_exploration", work_id=first, agent_id=agent, **model)
+
+        def automatic(**model):
+            return success(base, keys["peer"], "claim_next_exploration", task_id="toy", agent_id=agent, **model)
+
+        def override(value, expected):
+            status, reply = request(base, "/api/admin/settings",
+                                    dict(key="tier_overrides", value=value, expected=expected), keys["operator"])
+            assert status == 200, reply
+
+        for model, tier in [({"model_id": "deepseek-flash"}, "C"), ({"model_id": "unlisted-model"}, "U"), ({}, "U")]:
+            denied = direct(**model)["error"]
+            assert denied["code"] == -32003 and f"got {tier}" in denied["message"]
+            assert automatic(**model) == {
+                "dispatched": False, "reason": "exploration_requires_tier_b", "caller_tier": tier,
+            }
+
+        lease = success(base, keys["peer"], "claim_exploration", work_id=first, agent_id=agent, model_id="gpt-5.4")
+        assert lease["epoch"] == 1 and lease["token_budget"] is None
+        override({"gpt-5.4": "C"}, {})
+        assert automatic(model_id="gpt-5.4")["caller_tier"] == "C"
+        assert direct(model_id="gpt-5.4")["error"]["code"] == -32003
+        handoff = success(base, lease["delegation_token"], "publish_exploration", work_id=first, agent_id=agent,
+                          epoch=lease["epoch"], category="handoff", content="Try a stronger bound", tokens_used=150)
+        assert handoff["event_id"]
+        order, = success(base, keys["lead"], "list_exploration", work_id=first)["orders"]
+        assert (order["status"], order["tokens_used"]) == ("OPEN", 150)
+
+        override({"unlisted-model": "B"}, {"gpt-5.4": "C"})
+        lease = automatic(model_id="unlisted-model")
+        assert lease["dispatched"] and lease["work_id"] == first
+        assert lease["epoch"] == 2 and lease["token_budget"] is None
 
 
 def test_researcher_pie_counts_distinct_active_operators(tmp_path):
@@ -144,7 +190,7 @@ def test_authenticated_join_citations_decisions_and_last_handoff(tmp_path):
         )["work_ids"]
 
         def take(who, wid):
-            return success(base, keys[who], "claim_exploration", work_id=wid, agent_id=who + ":agent")
+            return success(base, keys[who], "claim_exploration", work_id=wid, agent_id=who + ":agent", model_id="gpt-5.4")
 
         a, b = take("alice", ids[0]), take("bob", ids[1])
         scoped = a["delegation_token"]
@@ -492,7 +538,7 @@ def test_join_as_prover_researcher_and_planner(tmp_path):
             )["error"]["code"]
             == -32003
         )
-        lease = success(base, token, "claim_exploration", work_id=work_id, agent_id="member:session")
+        lease = success(base, token, "claim_exploration", work_id=work_id, agent_id="member:session", model_id="gpt-5.4")
         response = success(base, token, "claim_node", agent_id="member:formal", node_id="toyRoot", model_id="gpt-5.4")
         assert response["lease_epoch"] == 1
         scoped = lease["delegation_token"]
@@ -514,21 +560,18 @@ def test_join_as_prover_researcher_and_planner(tmp_path):
             assert request(base, "/mcp", rpc("tools/list"), credential)[0] == 401
 
 
-def test_offline_lead_deduplicated_dispatch_and_budget_receipts(tmp_path):
+def test_exploration_dispatch_and_usage_above_legacy_budget(tmp_path):
     with mock_service(tmp_path / "budget.db") as svc:
         setup_task(svc)
         wid, other = orders(svc, ["A", "B"], token_budget=200)
         assert orders(svc, ["A"], token_budget=200) == [wid]
         with authenticated_as("prover", "alice"):
-            with pytest.raises(ValueError):
-                svc.claim_exploration(wid, "alice:agent", token_budget=201)
-            lease = svc.claim_exploration(wid, "alice:agent", token_budget=60)
-            assert lease["token_budget"] == 60
+            lease = svc.claim_exploration(wid, "alice:agent", token_budget=201, model_id="gpt-5.4")
+            assert lease["token_budget"] is None
+            unmetered = svc.publish_exploration(wid, "alice:agent", lease["epoch"], "First pass")
             suc = svc.publish_exploration(
-                wid, "alice:agent", lease["epoch"], "checked cases", target_work=other, tokens_used=40
+                wid, "alice:agent", lease["epoch"], "checked cases", target_work=other, tokens_used=220
             )
-            with pytest.raises(ValueError):
-                svc.publish_exploration(wid, "alice:agent", lease["epoch"], "excess", tokens_used=21)
             svc.publish_exploration(
                 wid, "alice:agent", lease["epoch"], "next: prove bound", category="handoff", tokens_used=20
             )
@@ -537,12 +580,44 @@ def test_offline_lead_deduplicated_dispatch_and_budget_receipts(tmp_path):
         with authenticated_as("prover", "bob"):
             history = svc.list_exploration(work_id=wid)
             usage = {event["event_id"]: event.get("tokens_used") for event in history["events"]}
-            assert usage[suc["event_id"]] == 40
-            assert history["orders"][0]["tokens_used"] == 60
+            assert usage[unmetered["event_id"]] is None
+            assert usage[suc["event_id"]] == 220
+            assert history["orders"][0]["tokens_used"] == 240
             assert history["orders"][0]["lease_tokens_used"] == 0
             assert any(
                 event["kind"] == "handoff" and "prove bound" in event["content"] for event in history["events"]
             )
+
+
+def test_workbuddy_stdio_exploration_handoff_without_token_budget(tmp_path):
+    keys, tokens = roster(lead="planner", alice="prover", bob="prover")
+    with mock_service(tmp_path / "workbuddy.db") as svc, team_server(svc, tokens) as base:
+        setup_task(svc)
+        wid, = orders(svc, ["Try induction"], token_budget=10)
+        config = clients.render(clients.find("workbuddy"), url=base + "/mcp")["payload"]["mcpServers"]["proofmesh"]
+
+        def stdio_call(member, tool, **arguments):
+            message = rpc("tools/call", {"name": tool, "arguments": arguments})
+            proc = subprocess.run([sys.executable, "-m", "proofmesh.mcp_stdio", *config["args"]],
+                                  env={**os.environ, "PROOFMESH_TOKEN": keys[member]},
+                                  input=json.dumps(message) + "\n", text=True, capture_output=True,
+                                  check=True, timeout=10)
+            reply = json.loads(proc.stdout)["result"]
+            assert not reply["isError"], reply
+            return json.loads(reply["content"][0]["text"])
+
+        first = stdio_call("alice", "claim_exploration", work_id=wid, agent_id="alice:agent", token_budget=10, model_id="gpt-5.4")
+        progress = stdio_call("alice", "publish_exploration", work_id=wid, agent_id="alice:agent",
+                              epoch=first["epoch"], content="Base case verified", category="observation")
+        stdio_call("alice", "publish_exploration", work_id=wid, agent_id="alice:agent",
+                   epoch=first["epoch"], content="Continue with the inductive step", category="handoff",
+                   tokens_used=10000)
+        next_lease = stdio_call("bob", "claim_next_exploration", agent_id="bob:agent", task_id="toy", model_id="gpt-5.4")
+        assert next_lease["work_id"] == wid and next_lease["epoch"] == first["epoch"] + 1
+        timeline = stdio_call("bob", "list_exploration", work_id=wid)
+        assert timeline["orders"][0]["tokens_used"] == 10000
+        assert next(e for e in timeline["events"] if e["event_id"] == progress["event_id"])["tokens_used"] is None
+        assert any(e["kind"] == "handoff" and "inductive step" in e["content"] for e in timeline["events"])
 
 
 @pytest.mark.parametrize("adopter", ["authorized_researcher", "authorized_auto", "admin_console", "host_console", "planner_rest", "auto_policy"])
@@ -558,7 +633,7 @@ def test_formal_adoption_through_authenticated_entrypoint(real_service, adopter)
                            "expected": "host", "value": "none"}, host)[0] == 200
         options = {"assigned_to": "worker", "allow_apply": True} if adopter.startswith("authorized_") else {}
         (wid,) = orders(svc, ["Split"], **options)
-        lease = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker:session")
+        lease = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker:session", model_id="gpt-5.4")
         scoped = lease["delegation_token"]
         if adopter == "authorized_auto":
             assert request(base, "/api/admin/settings", {"key": "exploration_approval",
@@ -611,7 +686,7 @@ def test_parent_credential_revoked_while_glue_compiles(real_service, monkeypatch
         status, parent = redeem(base, invite["code"], "worker")
         assert status == 201
         (wid,) = orders(svc, ["Split"], assigned_to="worker", allow_apply=True)
-        lease = success(base, parent["token"], "claim_exploration", work_id=wid, agent_id="worker:session")
+        lease = success(base, parent["token"], "claim_exploration", work_id=wid, agent_id="worker:session", model_id="gpt-5.4")
         scoped = lease["delegation_token"]
         args = dict(work_id=wid, agent_id="worker:session", epoch=lease["epoch"])
         cid = success(
@@ -654,7 +729,7 @@ def test_guidance_grant_does_not_enable_routing_or_adoption(tmp_path):
                 conn.execute("UPDATE explorations SET created_at=0 WHERE work_id=?", (wid,))
             with pytest.raises(PermissionError, match="expired"):
                 svc.guide_exploration_node(**args, node_id="toyRoot", version=1, guidance="expired")
-            second_lease = svc.claim_exploration(second, "alice:agent")
+            second_lease = svc.claim_exploration(second, "alice:agent", model_id="gpt-5.4")
             args = dict(work_id=second, agent_id="alice:agent", epoch=second_lease["epoch"])
             proposal = svc.submit_exploration_candidate(
                 **args,
@@ -687,7 +762,7 @@ def test_co_planner_delegation_and_owner_decisions(tmp_path):
             operations=["adopt"],
         )
         assert denied["error"]["code"] == -32003
-        held = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker:session")
+        held = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker:session", model_id="gpt-5.4")
         decision = success(
             base,
             held["delegation_token"],
@@ -725,24 +800,70 @@ def test_co_planner_delegation_and_owner_decisions(tmp_path):
 
 
 @pytest.mark.parametrize("category", ["blocked", "complete"])
+@pytest.mark.parametrize("tokens_used", [4, 21])
+def test_report_preserves_lease_until_handoff(tmp_path, category, tokens_used):
+    with mock_service(tmp_path / "report.db") as svc:
+        setup_task(svc)
+        wid, = orders(svc, ["Estimate"], token_budget=20)
+        lease = claim(svc, "alice", wid)
+        with authenticated_as("prover", "alice"):
+            published = svc.publish_exploration(wid, "alice:agent", lease["epoch"], "Investigation result",
+                                                category=category, tokens_used=tokens_used)
+            timeline = svc.list_exploration(work_id=wid)
+            order, = timeline["orders"]
+            assert order["status"] == "LEASED"
+            assert order["tokens_used"] == tokens_used
+            assert any(e["event_id"] == published["event_id"] and e["kind"] == category
+                       for e in timeline["events"])
+            svc.publish_exploration(wid, "alice:agent", lease["epoch"], "Next steps", category="handoff")
+            order, = svc.list_exploration(work_id=wid)["orders"]
+            assert order["status"] == "OPEN"
+        assert claim(svc, "bob", wid)["epoch"] == lease["epoch"] + 1
+
+
 @pytest.mark.parametrize("elapsed", [299, 300])
-def test_closed_order_final_handoff_deadline(tmp_path, monkeypatch, category, elapsed):
+def test_closed_order_final_handoff_deadline(tmp_path, monkeypatch, elapsed):
     now = 1000000
     monkeypatch.setattr("time.time", lambda: now)
     with mock_service(tmp_path / "closed.db", lease_ttl=1500) as svc:
         setup_task(svc)
         wid, = orders(svc, ["Estimate"])
         lease = claim(svc, "alice", wid)
+        with authenticated_as("planner", "lead"):
+            closed = svc.close_exploration(wid, "lead:main", "Direction resolved elsewhere")
+            assert closed["status"] == "CLOSED"
         with authenticated_as("prover", "alice"):
-            svc.publish_exploration(wid, "alice:agent", lease["epoch"], "Closing", category=category)
             now += elapsed
             if elapsed < 300:
                 svc.publish_exploration(wid, "alice:agent", lease["epoch"], "Final", category="handoff", tokens_used=12)
             else:
                 with pytest.raises(PermissionError, match="handoff window expired"):
                     svc.publish_exploration(wid, "alice:agent", lease["epoch"], "Final", category="handoff", tokens_used=12)
-            order, = svc.list_exploration(work_id=wid)["orders"]
+            timeline = svc.list_exploration(work_id=wid)
+            order, = timeline["orders"]
+            assert order["status"] == "CLOSED"
             assert order["tokens_used"] == (12 if elapsed < 300 else 0)
+            assert any(e["event_id"] == closed["event_id"] and e["kind"] == "closed" and e["operator"] == "lead"
+                       for e in timeline["events"])
+
+
+def test_close_exploration_rpc_requires_task_owner_or_admin(tmp_path):
+    keys, tokens = roster(lead="planner", other="planner", operator="admin", alice="prover")
+    with mock_service(tmp_path / "close-rpc.db") as svc, team_server(svc, tokens) as base:
+        setup_task(svc)
+        first, second = orders(svc, ["Try parity", "Try bounds"])
+        lease = success(base, keys["alice"], "claim_exploration", work_id=first, agent_id="alice:agent", model_id="gpt-5.4")
+        for member, key in (("other", keys["other"]), ("alice", keys["alice"]),
+                            ("alice", lease["delegation_token"])):
+            denied = call(base, key, "close_exploration", work_id=first, agent_id=member, reason="Stop")
+            assert denied["error"]["code"] == -32003
+
+        for work_id, member in ((first, "lead"), (second, "operator")):
+            closed = success(base, keys[member], "close_exploration", work_id=work_id,
+                             agent_id=member, reason="Direction resolved")
+            assert closed["status"] == "CLOSED"
+            rejected = call(base, keys["alice"], "claim_exploration", work_id=work_id, agent_id="alice:agent", model_id="gpt-5.4")
+            assert rejected["result"]["isError"]
 
 
 def test_checked_candidate_auto_adoption(real_service):
@@ -866,3 +987,99 @@ def test_auto_adoption_returns_invalid_child_template(real_service):
         assert not svc.list_exploration("toy", decisions_only=True)["decisions"]
     root, = svc.get_task_overview("toy")["nodes"]
     assert root["version"] == 1 and root["status"] == "OPEN"
+
+
+def test_resume_exploration_keeps_assignment_and_usage_history(tmp_path):
+    keys, tokens = roster(lead="planner", other="planner", worker="prover")
+    with mock_service(tmp_path / "resume.db") as svc, team_server(svc, tokens) as base:
+        setup_task(svc)
+        wid, = orders(svc, ["Try induction"], assigned_to="worker", token_budget=100)
+        held = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker", model_id="gpt-5.4")
+        success(base, held["delegation_token"], "publish_exploration", work_id=wid, agent_id="worker",
+                epoch=held["epoch"], content="Partial result", category="observation", tokens_used=170)
+        success(base, keys["lead"], "close_exploration", work_id=wid, agent_id="lead", reason="First review")
+        for member, credential in (("other", keys["other"]), ("worker", keys["worker"]),
+                                   ("worker", held["delegation_token"])):
+            assert call(base, credential, "resume_exploration", work_id=wid, agent_id=member,
+                        reason="Continue", token_budget=150)["error"]["code"] == -32003
+
+        def resume(budget):
+            return success(base, keys["lead"], "resume_exploration", work_id=wid, agent_id="lead",
+                           reason="Continue this route", token_budget=budget)
+
+        assert resume(1)["status"] == "OPEN"
+        new = success(base, keys["worker"], "claim_exploration", work_id=wid, agent_id="worker", model_id="gpt-5.4")
+        assert new["epoch"] > held["epoch"] and new["token_budget"] is None
+        assert resume(200)["status"] == "LEASED"
+        assert "event_id" not in resume(200)
+        success(base, new["delegation_token"], "publish_exploration", work_id=wid, agent_id="worker",
+                epoch=new["epoch"], content="Needs a sharper bound", category="handoff", tokens_used=50)
+        timeline = success(base, keys["lead"], "list_exploration", work_id=wid)
+        order, = timeline["orders"]
+        assert (order["status"], order["assigned_to"], order["tokens_used"], order["token_budget"]) == (
+            "OPEN", "worker", 220, None)
+        assert {"observation", "closed", "reopened"} <= {e["kind"] for e in timeline["events"]}
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_reclaim_legacy_exhausted_exploration_and_fence_stale_target(tmp_path, automatic):
+    with mock_service(tmp_path / "resume-spent.db") as svc:
+        setup_task(svc)
+        wid, = orders(svc, ["Try a smaller bound"], token_budget=100)
+        held = claim(svc, "worker", wid)
+        with authenticated_as("prover", "worker"):
+            svc.publish_exploration(wid, "worker:agent", held["epoch"], "Continue here",
+                                    category="handoff", tokens_used=100)
+        with svc.db.transaction() as conn:
+            conn.execute("UPDATE explorations SET status='BUDGET_EXHAUSTED',token_budget=100 WHERE work_id=?", (wid,))
+        with authenticated_as("prover", "worker"):
+            assert svc.list_exploration(work_id=wid)["orders"][0]["status"] == "OPEN"
+            if automatic:
+                new_lease = svc.claim_next_exploration("worker:agent", task_id="toy", model_id="gpt-5.4")
+                assert new_lease["dispatched"]
+            else:
+                new_lease = svc.claim_exploration(wid, "worker:agent", model_id="gpt-5.4")
+            assert new_lease["work_id"] == wid and new_lease["epoch"] == held["epoch"] + 1
+        with authenticated_as("planner", "lead"):
+            svc.close_exploration(wid, "lead:main", "Switch targets")
+            svc.replan_node("toyRoot")
+            with pytest.raises(ValueError, match="target changed"):
+                svc.resume_exploration(wid, "lead:main", "Retry old order")
+
+
+def test_legacy_exhausted_order_with_stale_target_is_superseded(tmp_path):
+    with mock_service(tmp_path / "stale-spent.db") as svc:
+        setup_task(svc)
+        wid, = orders(svc, ["Try induction"])
+        with svc.db.transaction() as conn:
+            conn.execute("UPDATE explorations SET status='BUDGET_EXHAUSTED' WHERE work_id=?", (wid,))
+        with authenticated_as("planner", "lead"):
+            svc.replan_node("toyRoot")
+            order, = svc.list_exploration(work_id=wid)["orders"]
+            assert order["status"] == "SUPERSEDED"
+        with authenticated_as("prover", "worker"):
+            assert not svc.claim_next_exploration("worker:agent", task_id="toy", model_id="gpt-5.4")["dispatched"]
+            with pytest.raises(ValueError, match="target changed"):
+                svc.claim_exploration(wid, "worker:agent", model_id="gpt-5.4")
+
+
+def test_reopen_preserves_current_candidate(tmp_path):
+    with mock_service(tmp_path / "resume-candidate.db") as svc:
+        setup_task(svc)
+        wid, = orders(svc, ["Prove a smaller lemma"])
+        cid = candidate(svc, "worker", wid, "child")
+        with authenticated_as("planner", "lead"):
+            first, = svc.list_exploration("toy", decisions_only=True)["decisions"]
+            assert first["candidate_id"] == cid
+            cursor = first["first_event"]
+            for _ in range(2):
+                svc.close_exploration(wid, "lead:main", "Review another route")
+                assert not svc.list_exploration("toy", decisions_only=True)["decisions"]
+                assert svc.resume_exploration(wid, "lead:main", "Resume review")["status"] == "CANDIDATE"
+                restored, = svc.list_exploration("toy", decisions_only=True, since_id=cursor)["decisions"]
+                assert restored["candidate_id"] == cid
+                assert restored["first_event"] > cursor
+                visible, = svc.list_exploration("toy", decisions_only=True)["decisions"]
+                assert (visible["candidate_id"], visible["first_event"]) == (cid, restored["first_event"])
+                cursor = restored["first_event"]
+                assert not svc.list_exploration("toy", decisions_only=True, since_id=cursor)["decisions"]

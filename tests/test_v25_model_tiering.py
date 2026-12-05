@@ -152,7 +152,7 @@ def test_dispatch_order_and_eligibility(service):
     with pytest.raises(PermissionError, match="node requires model tier >= A"):
         service.claim_node("hardStep", "c", model_id=flash)
     with authenticated_as("planner", "ops"):
-        with pytest.raises(PermissionError, match="submit_skeleton"):
+        with pytest.raises(PermissionError, match="node requires model tier >= A"):
             service.claim_node("hardStep", "ops", model_id=flash)
         service.claim_node("hardStep", "ops", model_id="qwen4-max")
     service.force_release_node("choreStep")

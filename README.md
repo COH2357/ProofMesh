@@ -9,7 +9,7 @@ ProofMesh 是为 [goldbach-proofs](https://github.com/CGandGameEngineLearner/gol
 <details>
 <summary>如果你玩过《原神》，10 秒看懂 ProofMesh（开源透明版「虚空终端」）</summary>
 
-- **戴上虚空终端 ↔ 一行命令接入 MCP**：本地无需安装重型 Lean/Mathlib 环境，主流 AI 编程客户端一条命令连上即可贡献碎片算力；**随时可摘**（支持 `available_minutes` / `token_budget` 自设上限，掉线自动保留 checkpoint 交接）。
+- **戴上虚空终端 ↔ 一行命令接入 MCP**：本地无需安装重型 Lean/Mathlib 环境，主流 AI 编程客户端一条命令连上即可贡献碎片算力；**随时可摘**（支持 `available_minutes` 自设时限，掉线自动保留 checkpoint 交接）。
 - **汇聚须弥算力 ↔ 分布式逻辑 Agent 集群**：把零散的 20–30 分钟和闲置 Token 聚成共享算力池，交给懂数学的 **Planner** 规划方向与可控拆题——支持复数 Planner 并行推进各自课题。
 - **拒绝“虚假的梦境” ↔ Lean 4 内核 + `#print axioms` 公理审计**：任何 `sorry`、占位符或越权公理都会被沙箱化的独立 Verifier 节点池当场拦下，只有严格通过编译检查的闭合引理才能合入最终证明。
 - **反大贤者黑箱 ↔ 公开透明的实时节点榜**：绝不暗箱收割算力，也不抢功——你证过的每条引理、交接的草稿、服务端活跃时长、自报 Token 与 Verifier 编译算力全部实时上榜，并写入最终鸣谢。

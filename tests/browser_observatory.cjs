@@ -567,6 +567,16 @@ async function check() {
       if (role.startsWith('planner')) {
         const prompt = await page.locator('#agent-prompt').textContent();
         assert(prompt.includes('元认知层') && prompt.includes('[meta]'));
+        const defaultPrompt = await page.evaluate(() => {
+          PM_METACOGNITION = false;
+          buildInvite();
+          const text = document.querySelector('#agent-prompt').textContent;
+          PM_METACOGNITION = true;
+          buildInvite();
+          return text;
+        });
+        assert(defaultPrompt.includes('研究型 Planner 通用调度提示词'));
+        assert(!defaultPrompt.includes('元认知层'));
         assert(prompt.includes('get_metacognition_report') && prompt.includes('预测覆盖率'));
         assert(prompt.includes('set_node_routing') && prompt.includes('difficulty="chore"'));
         assert(prompt.includes('keep_children') && prompt.includes('Web Console'));
@@ -828,6 +838,7 @@ async function check() {
     assert(!dualPrompt.includes('Prover 证明工作流'));
     const fallback = dualPrompt.split('\n').find(line => line.includes('缺少 claim_next_exploration'));
     assert(fallback && fallback.includes('个人令牌调用一次 claim_next_node'));
+    assert(dualPrompt.includes('model_id="gpt-6.2-astra"') && dualPrompt.includes('只派给 S/A/B 档'));
     assert(dualPrompt.includes('list_exploration(work_id=...)') && dualPrompt.includes('orders[0].direction'));
     assert((await guest.locator('#join-command').textContent()).includes('verifier-worker'));
     await copyBanner.waitFor({state:'hidden'});

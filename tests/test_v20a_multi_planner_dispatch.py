@@ -205,7 +205,7 @@ def test_dependencies_and_warm_handoff(service):
     claim = service.claim_next_node("three", token_budget=120, model_id="gpt-5.4")
     assert claim["node_id"] == "blocked" and claim["dispatch_reason"]["deps_ready"]
     assert claim["dispatch_reason"]["has_checkpoint"] and peer_value(claim["draft_checkpoint"]["partial_code"]) == "by trivial"
-    assert claim["budget"]["token_budget"] == 120 and claim["planner_guidance"] == "finish"
+    assert claim["budget"]["token_budget"] is None and claim["planner_guidance"] == "finish"
 
 
 def test_family_diversity_and_version(service, monkeypatch):
@@ -257,7 +257,7 @@ def test_filters_and_empty_pools(service):
     assert service.claim_next_node("r", model_id="gpt-5.4") == empty
     assert service.claim_node("cRoot", "r", model_id="gpt-5.4")["node_id"] == "cRoot"
     for invalid in ({"task_ids": "a"}, {"preferred_task_id": "/"}, {"exclude_task_ids": [True]},
-                    {"required_tags": ["bad tag"]}, {"model_family": ""}, {"token_budget": False}):
+                    {"required_tags": ["bad tag"]}, {"model_family": ""}):
         with pytest.raises(ValueError):
             service.claim_next_node("p", **invalid)
 

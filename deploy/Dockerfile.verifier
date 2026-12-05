@@ -9,7 +9,8 @@ ARG LEAN_ARM64_SHA256=35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fd
 ARG GOLDBACH_COMMIT
 ARG GOLDBACH_MANIFEST_SHA256
 ARG COMMUNITY_TARGETS
-LABEL org.opencontainers.image.revision="${GOLDBACH_COMMIT}"
+ARG PROJECT_REVISION=$GOLDBACH_COMMIT
+LABEL org.opencontainers.image.revision="${PROJECT_REVISION}"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git zstd build-essential \
     && rm -rf /var/lib/apt/lists/*
 RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \

@@ -81,7 +81,8 @@ a {color:var(--link); text-underline-offset:3px}
   background:var(--page);
   display:flex; flex-direction:column;
   min-height:calc(min(100vh,67.5rem) - var(--overview-top,128px));
-  min-height:calc(min(100dvh,67.5rem) - var(--overview-top,128px));
+  /* Scrolling can collapse mobile browser chrome and change the dynamic viewport. */
+  min-height:calc(min(100svh,67.5rem) - var(--overview-top,128px));
   padding-bottom:max(clamp(16px,2.4vw,36px),env(safe-area-inset-bottom));
 }
 .overview-hero #kpis {flex:1; grid-auto-rows:1fr}
