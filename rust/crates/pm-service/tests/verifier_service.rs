@@ -2003,7 +2003,11 @@ async fn heartbeat_preserves_server_active_jobs_and_caps_worker_concurrency() {
     svc.record_heartbeat(&caller, &idle, now + 1.0)
         .await
         .unwrap();
-    let record = repo.get_worker("w-slots", now + 1.0).await.unwrap().unwrap();
+    let record = repo
+        .get_worker("w-slots", now + 1.0)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(record.active_jobs, 2);
     assert!(svc
         .claim_verification_job(&caller, &claim, now + 1.0)
