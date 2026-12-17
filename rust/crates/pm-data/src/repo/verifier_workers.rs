@@ -472,7 +472,9 @@ impl VerifierWorkerRepository for PgRepositories {
             .bind(&req.member_id)
             .bind(&req.backend)
             .bind(req.max_concurrency)
-            .bind(req.active_jobs)
+            // The client-reported load is display-only; server-side claim and
+            // release triggers maintain `active_jobs` from real leases.
+            .bind(0)
             .bind(&capabilities_json)
             .bind(req.now)
             .bind(&req.worker_version)
@@ -957,7 +959,6 @@ ON CONFLICT(worker_id) DO UPDATE SET
     trusted = EXCLUDED.trusted,
     backend = EXCLUDED.backend,
     max_concurrency = EXCLUDED.max_concurrency,
-    active_jobs = EXCLUDED.active_jobs,
     capabilities = EXCLUDED.capabilities,
     worker_version = EXCLUDED.worker_version,
     memory_tier = EXCLUDED.memory_tier,

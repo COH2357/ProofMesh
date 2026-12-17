@@ -83,6 +83,37 @@ async fn postgres_verifier_worker_repository_contract() {
     assert_eq!(rec.hardware_at, Some(now));
     assert!(rec.trusted);
 
+    // Heartbeat cannot lower the server-maintained active job count: the
+    // client-reported value is display hints only and late heartbeats must not
+    // release live lease capacity.
+    sqlx::query("UPDATE verifier_workers SET active_jobs = 2 WHERE worker_id = 'w-pg-1'")
+        .execute(pool.pool())
+        .await
+        .unwrap();
+    let preserved = repo
+        .upsert_worker_heartbeat(&UpsertWorkerHeartbeat {
+            worker_id: "w-pg-1".into(),
+            member_id: Some("alice".into()),
+            trusted: true,
+            backend: "lean".into(),
+            worker_version: "2.14.0".into(),
+            max_concurrency: 4,
+            active_jobs: 0,
+            memory_tier: "16g".into(),
+            available_memory_bytes: Some(16_000_000_000),
+            capabilities_json: r#"{"protocol_version":2,"kinds":["L1","L2"]}"#.into(),
+            hardware: None,
+            hardware_at: None,
+            now: now + 0.5,
+        })
+        .await
+        .expect("heartbeat preserves server active slots");
+    assert_eq!(preserved.active_jobs, 2);
+    sqlx::query("UPDATE verifier_workers SET active_jobs = 0 WHERE worker_id = 'w-pg-1'")
+        .execute(pool.pool())
+        .await
+        .unwrap();
+
     // A reclaimer racing an upload must skip the owner's staging area. Once the
     // heartbeat releases the lock, each tick removes at most 256 expired pages.
     sqlx::query("INSERT INTO verifier_inventory_parts(worker_id,batch_id,part,total,backend,trusted,inventory,expires_at)

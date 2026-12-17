@@ -353,7 +353,6 @@ impl VerifierWorkerRepository for MockVerifierRepo {
             entry.backend = req.backend.clone();
             entry.worker_version = req.worker_version.clone();
             entry.max_concurrency = req.max_concurrency;
-            entry.active_jobs = req.active_jobs;
             entry.memory_tier = req.memory_tier.clone();
             entry.available_memory_bytes = req.available_memory_bytes;
             entry.capabilities_json = capabilities_json;
@@ -381,11 +380,16 @@ impl VerifierWorkerRepository for MockVerifierRepo {
         }
 
         self.queue.seed(|q| {
+            let active_jobs = q
+                .workers
+                .get(&req.worker_id)
+                .map(|slot| slot.active_jobs)
+                .unwrap_or(0);
             q.workers.insert(
                 req.worker_id.clone(),
                 MockWorkerSlot {
                     max_concurrency: req.max_concurrency,
-                    active_jobs: req.active_jobs,
+                    active_jobs,
                     last_heartbeat_at: req.now,
                 },
             );

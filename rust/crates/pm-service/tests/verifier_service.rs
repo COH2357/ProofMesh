@@ -1945,3 +1945,69 @@ async fn claim_certificate_job_matches_worker_required_imports() {
         .expect("worker advertising certificate_modules + builds must claim cert job");
     assert_eq!(claimed.task_id, "task-cert-req");
 }
+
+#[tokio::test]
+async fn heartbeat_preserves_server_active_jobs_and_caps_worker_concurrency() {
+    let repo = MockVerifierRepo::new();
+    let svc = VerifierService::new(repo.clone(), "lean", HealthPolicyConfig::default());
+    let now = 8_000.0;
+    let caller = trusted_caller("alice");
+
+    let mut oversized = heartbeat_req("w-too-wide", "2.14.0", r#"{"protocol_version":2}"#);
+    oversized.max_concurrency = 1_025;
+    assert!(matches!(
+        svc.record_heartbeat(&caller, &oversized, now).await,
+        Err(DomainError::BadRequest(_))
+    ));
+    oversized.worker_id = "w-max-wide".into();
+    oversized.max_concurrency = 1_024;
+    svc.record_heartbeat(&caller, &oversized, now)
+        .await
+        .unwrap();
+
+    let mut slots = heartbeat_req("w-slots", "2.14.0", r#"{"protocol_version":2}"#);
+    slots.max_concurrency = 2;
+    svc.record_heartbeat(&caller, &slots, now).await.unwrap();
+    repo.seed_queue(|queue| {
+        for index in 0..2 {
+            queue.verification_jobs.push(MockVerificationJob {
+                job_id: format!("cap-{index}"),
+                priority: 10 - index,
+                created_at: now,
+                seq: i64::from(index) + 1,
+                ..Default::default()
+            });
+        }
+    });
+    let claim = ClaimJobInput {
+        worker_id: "w-slots".into(),
+        backend: "lean".into(),
+        ..Default::default()
+    };
+    assert!(svc
+        .claim_verification_job(&caller, &claim, now)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(svc
+        .claim_verification_job(&caller, &claim, now)
+        .await
+        .unwrap()
+        .is_some());
+
+    // A delayed heartbeat reporting zero busy slots cannot reset the server's
+    // authoritative count or open extra capacity.
+    let mut idle = heartbeat_req("w-slots", "2.14.0", r#"{"protocol_version":2}"#);
+    idle.max_concurrency = 2;
+    idle.active_jobs = 0;
+    svc.record_heartbeat(&caller, &idle, now + 1.0)
+        .await
+        .unwrap();
+    let record = repo.get_worker("w-slots", now + 1.0).await.unwrap().unwrap();
+    assert_eq!(record.active_jobs, 2);
+    assert!(svc
+        .claim_verification_job(&caller, &claim, now + 1.0)
+        .await
+        .unwrap()
+        .is_none());
+}
