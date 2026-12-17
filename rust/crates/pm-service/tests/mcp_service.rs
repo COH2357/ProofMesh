@@ -4932,7 +4932,7 @@ async fn report_presence_bounds_member_reported_model_and_harness() {
         assert!(text.contains(expected), "expected {expected} in {text}");
     }
 
-    let model_id = "a".repeat(96);
+    let model_id = format!("gpt-{}", "a".repeat(92));
     let harness = "b".repeat(64);
     let reply = unwrap_reply(
         svc.dispatch(
