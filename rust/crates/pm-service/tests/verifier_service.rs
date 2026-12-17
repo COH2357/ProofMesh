@@ -2051,7 +2051,14 @@ async fn admission_scope_filters_claims_and_revalidates_leases() {
     };
 
     assert!(svc
-        .heartbeat_verification_job(&caller, &basic.job_id, "w-scope", basic.lease_epoch, None, now + 1.0)
+        .heartbeat_verification_job(
+            &caller,
+            &basic.job_id,
+            "w-scope",
+            basic.lease_epoch,
+            None,
+            now + 1.0
+        )
         .await
         .is_ok());
 
@@ -2060,13 +2067,24 @@ async fn admission_scope_filters_claims_and_revalidates_leases() {
         state.admissions.get_mut("tok_basic_a").unwrap().expires_at = now;
     });
     assert!(matches!(
-        svc.heartbeat_verification_job(&caller, &basic.job_id, "w-scope", basic.lease_epoch, None, now + 2.0)
-            .await,
+        svc.heartbeat_verification_job(
+            &caller,
+            &basic.job_id,
+            "w-scope",
+            basic.lease_epoch,
+            None,
+            now + 2.0
+        )
+        .await,
         Err(DomainError::Forbidden(_))
     ));
     assert!(matches!(
-        svc.complete_verification_job(&caller, &complete(&basic.job_id, basic.lease_epoch), now + 2.0)
-            .await,
+        svc.complete_verification_job(
+            &caller,
+            &complete(&basic.job_id, basic.lease_epoch),
+            now + 2.0
+        )
+        .await,
         Err(DomainError::Forbidden(_))
     ));
 
@@ -2077,13 +2095,24 @@ async fn admission_scope_filters_claims_and_revalidates_leases() {
         grant.baseline_id = "base-b".into();
     });
     assert!(matches!(
-        svc.heartbeat_verification_job(&caller, &basic.job_id, "w-scope", basic.lease_epoch, None, now + 3.0)
-            .await,
+        svc.heartbeat_verification_job(
+            &caller,
+            &basic.job_id,
+            "w-scope",
+            basic.lease_epoch,
+            None,
+            now + 3.0
+        )
+        .await,
         Err(DomainError::Forbidden(_))
     ));
     assert!(matches!(
-        svc.complete_verification_job(&caller, &complete(&basic.job_id, basic.lease_epoch), now + 3.0)
-            .await,
+        svc.complete_verification_job(
+            &caller,
+            &complete(&basic.job_id, basic.lease_epoch),
+            now + 3.0
+        )
+        .await,
         Err(DomainError::Forbidden(_))
     ));
     repo.seed_workers(|state| {
@@ -2095,22 +2124,37 @@ async fn admission_scope_filters_claims_and_revalidates_leases() {
         state.admissions.get_mut("tok_heavy_a").unwrap().tier = "basic".into();
     });
     assert!(matches!(
-        svc.heartbeat_verification_job(&caller, &heavy.job_id, "w-scope", heavy.lease_epoch, None, now + 4.0)
-            .await,
+        svc.heartbeat_verification_job(
+            &caller,
+            &heavy.job_id,
+            "w-scope",
+            heavy.lease_epoch,
+            None,
+            now + 4.0
+        )
+        .await,
         Err(DomainError::Forbidden(_))
     ));
     assert!(matches!(
-        svc.complete_verification_job(&caller, &complete(&heavy.job_id, heavy.lease_epoch), now + 4.0)
-            .await,
+        svc.complete_verification_job(
+            &caller,
+            &complete(&heavy.job_id, heavy.lease_epoch),
+            now + 4.0
+        )
+        .await,
         Err(DomainError::Forbidden(_))
     ));
     repo.seed_workers(|state| {
         state.admissions.get_mut("tok_heavy_a").unwrap().tier = "heavy".into();
     });
 
-    svc.complete_verification_job(&caller, &complete(&basic.job_id, basic.lease_epoch), now + 5.0)
-        .await
-        .unwrap();
+    svc.complete_verification_job(
+        &caller,
+        &complete(&basic.job_id, basic.lease_epoch),
+        now + 5.0,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

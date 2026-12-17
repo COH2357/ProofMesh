@@ -582,9 +582,7 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
             .ok_or_else(|| {
                 DomainError::Conflict("stale or mismatched verification job lease".into())
             })?;
-        if job.status != "CLAIMED"
-            || job.worker_id.as_deref() != Some(worker.worker_id.as_str())
-        {
+        if job.status != "CLAIMED" || job.worker_id.as_deref() != Some(worker.worker_id.as_str()) {
             return Err(DomainError::Conflict(
                 "stale or mismatched verification job lease".into(),
             ));
@@ -631,9 +629,7 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
             .ok_or_else(|| {
                 DomainError::Conflict("stale or mismatched verification job lease".into())
             })?;
-        if job.status != "CLAIMED"
-            || job.worker_id.as_deref() != Some(worker.worker_id.as_str())
-        {
+        if job.status != "CLAIMED" || job.worker_id.as_deref() != Some(worker.worker_id.as_str()) {
             return Err(DomainError::Conflict(
                 "stale or mismatched verification job lease".into(),
             ));

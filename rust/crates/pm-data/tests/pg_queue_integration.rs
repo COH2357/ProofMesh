@@ -2321,10 +2321,11 @@ async fn exercise_verification_lease_fence(dsn: &str, schema: &str) {
             "complete must reject after {mutation}"
         );
     }
-    let status: String = sqlx::query_scalar("SELECT status FROM verification_jobs WHERE job_id='vj-fence'")
-        .fetch_one(pool.pool())
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM verification_jobs WHERE job_id='vj-fence'")
+            .fetch_one(pool.pool())
+            .await
+            .unwrap();
     assert_eq!(status, "CLAIMED");
     sqlx::query("UPDATE verifier_workers SET trusted=1 WHERE worker_id='w-fence'")
         .execute(pool.pool())
@@ -2332,10 +2333,11 @@ async fn exercise_verification_lease_fence(dsn: &str, schema: &str) {
         .unwrap();
     repo.heartbeat_verification_job(&heartbeat).await.unwrap();
     repo.complete_verification_job(&complete).await.unwrap();
-    let status: String = sqlx::query_scalar("SELECT status FROM verification_jobs WHERE job_id='vj-fence'")
-        .fetch_one(pool.pool())
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM verification_jobs WHERE job_id='vj-fence'")
+            .fetch_one(pool.pool())
+            .await
+            .unwrap();
     assert_eq!(status, "DONE");
 
     // Claim-time admission baseline/tier filters are applied in SQL as well.
