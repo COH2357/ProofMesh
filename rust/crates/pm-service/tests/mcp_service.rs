@@ -4899,7 +4899,11 @@ async fn report_presence_bounds_member_reported_model_and_harness() {
 
     for (model_id, harness, expected) in [
         ("a".repeat(97), "codex".to_string(), "invalid model_id"),
-        ("gpt-6.2-astra".to_string(), "h".repeat(65), "invalid harness"),
+        (
+            "gpt-6.2-astra".to_string(),
+            "h".repeat(65),
+            "invalid harness",
+        ),
         (
             "gpt-6.2-astra".to_string(),
             "bad\nharness".to_string(),
