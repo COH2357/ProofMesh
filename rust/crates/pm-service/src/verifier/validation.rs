@@ -24,6 +24,7 @@ const CAPABILITY_FIELDS: &[&str] = &[
     "classes",
     "image_tier",
     "inventory_batch",
+    "inventory_digest",
     "kinds",
     "l2_module_builds",
     "l2_modules",
@@ -408,6 +409,32 @@ pub(super) fn normalize_inventory_page(caps: &mut Map<String, Value>) -> Result<
             let invalid = || DomainError::BadRequest("invalid verifier inventory batch".into());
             let batch = InventoryBatch::deserialize(raw).map_err(|_| invalid())?;
             if !batch.is_valid() {
+                return Err(invalid());
+            }
+        }
+    }
+
+    if let Some(raw) = caps.get("inventory_digest") {
+        if raw.is_null() {
+            caps.remove("inventory_digest");
+        } else {
+            let invalid = || DomainError::BadRequest("invalid verifier inventory digest".into());
+            let hex = raw
+                .as_str()
+                .and_then(|s| s.strip_prefix("sha256:"))
+                .ok_or_else(invalid)?;
+            if hex.len() != 64
+                || !hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(invalid());
+            }
+            let has_batch = caps.contains_key("inventory_batch");
+            let has_fields = pm_domain::INVENTORY_FIELDS
+                .into_iter()
+                .any(|f| caps.contains_key(f));
+            if has_batch || has_fields {
                 return Err(invalid());
             }
         }
