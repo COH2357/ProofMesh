@@ -1268,3 +1268,35 @@ async fn health_and_notice_query_contract() {
         .unwrap();
     assert_eq!(page, json!({"notices":[],"next_cursor":42}));
 }
+
+#[tokio::test]
+async fn public_live_snapshot_clips_legacy_presence_fields() {
+    let db = repo();
+    db.seed(|s| {
+        s.presence.push(MemberPresenceRecord {
+            member_key: "Mallory".into(),
+            role: "prover".into(),
+            roles: vec!["prover".into()],
+            harness: format!("{}\n{}", "h".repeat(512), "tail"),
+            model_id: "m".repeat(4096),
+            last_seen_at: 99.,
+            last_action: "report_presence".into(),
+        });
+    });
+    let svc = LiveService::new(db.clone(), db.clone(), &config(), Default::default());
+    let live = svc
+        .cluster_live(&AuthContext::default(), 100., true, Some(80.), 10.)
+        .await
+        .unwrap();
+    let provers = live.payload["online"]["provers"]["members"]
+        .as_array()
+        .unwrap();
+    let row = provers
+        .iter()
+        .find(|m| m["member"] == "Mallory")
+        .expect("presence row");
+    assert_eq!(row["model_id"].as_str().unwrap().chars().count(), 96);
+    assert_eq!(row["harness"].as_str().unwrap().chars().count(), 64);
+    assert!(!row["harness"].as_str().unwrap().contains('\n'));
+    assert!(live.payload.to_string().len() < 64 * 1024);
+}
