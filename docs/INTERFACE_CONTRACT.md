@@ -106,6 +106,8 @@ Rust `pm-host` 原生处理下列网页和账号路由，无需 Python fallback 
 
 模块清单过大时，Worker 在每次心跳的 `capabilities.inventory_batch` 中携带同一 `id`（32 位小写十六进制）和 `total`，按从 0 开始的 `index` 顺序发送。Host 暂存中间页，响应顶层的 `inventory_batch` 为已接收的批次 ID；Worker 核对后再发送下一页。最后一页提交完整清单后返回正常心跳响应。上传期间继续使用上一次完整清单。单页心跳可省略批次字段。
 
+心跳的 `capabilities` 必须是 JSON 对象，序列化后不超过 8 MiB（与 Worker 单次心跳的载荷预算一致）；超过返回 400。Host 只持久化自己认识的顶层 capability 字段，未知字段会被丢弃。
+
 ### 2.6 动态子路由（regex 全匹配）
 - `GET /api/verification-jobs/(vj_[0-9a-f]{32})`
 - `/api/admin/goldbach/<GAP>`、`/api/admin/goldbach/catalogue/<GAP>`

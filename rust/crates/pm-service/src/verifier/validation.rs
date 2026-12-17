@@ -8,6 +8,54 @@ pub const KINDS: &[&str] = &["L1", "L2", "AXIOMS"];
 pub const BASE_KINDS: &[&str] = &["L1", "AXIOMS"];
 pub const JOB_CLASSES: &[&str] = &["SHORT", "LONG"];
 
+/// Mirrors the Worker's per-heartbeat payload budget (`MAX_HEARTBEAT_BYTES`
+/// in `proofmesh/worker.py`). A conforming Worker cannot send a larger
+/// `capabilities` object, even before the outer heartbeat fields are added.
+pub const MAX_CAPABILITIES_BYTES: usize = 8 * 1024 * 1024;
+
+/// Top-level capability fields understood by this Host. Unknown fields are
+/// dropped before persistence instead of being copied into the worker row.
+const CAPABILITY_FIELDS: &[&str] = &[
+    "build",
+    "cached_overlays",
+    "certificate_module_builds",
+    "certificate_modules",
+    "certificate_overlays",
+    "classes",
+    "image_tier",
+    "inventory_batch",
+    "kinds",
+    "l2_module_builds",
+    "l2_modules",
+    "l2_modules_baseline_id",
+    "local_environment_id",
+    "mathlib_available",
+    "mathlib_rev",
+    "memory_pressure",
+    "mock_static_imports",
+    "module_builds",
+    "modules",
+    "modules_baseline_id",
+    "only_own",
+    "overlay_profiles",
+    "participant_shared_drafts",
+    "profile",
+    "protocol_version",
+    "reserve_short_slot",
+    "self_update",
+    "selfcheck",
+    "selfcheck_certificate",
+    "selfcheck_instance",
+    "selfcheck_l2_mathlib_available",
+    "selfcheck_l2_mathlib_rev",
+    "selfcheck_l2_toolchain",
+    "selfcheck_running",
+    "selfcheck_sandbox",
+    "selfcheck_start",
+    "toolchain",
+    "worker_build_version",
+];
+
 /// Parsed validated capability metadata extracted from a worker heartbeat.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidatedCapabilities {
@@ -149,11 +197,28 @@ pub fn validate_capacity(
     Ok(tier)
 }
 
+/// Validate the capabilities field of one heartbeat against the Worker
+/// protocol budget, then sanitize it for storage.
+pub fn validate_heartbeat_capabilities(
+    raw_json: &str,
+) -> Result<ValidatedCapabilities, DomainError> {
+    if raw_json.len() > MAX_CAPABILITIES_BYTES {
+        return Err(DomainError::BadRequest(format!(
+            "worker capabilities JSON exceeds {MAX_CAPABILITIES_BYTES} bytes"
+        )));
+    }
+    validate_capabilities(raw_json)
+}
+
 /// Parse, validate, and sanitize worker capabilities JSON.
 ///
 /// Strips server-owned `profile_inventory_at` so workers cannot forge authorization freshness,
 /// validates `#274` `protocol_version`, `kinds`, `classes`, `reserve_short_slot`,
 /// `memory_pressure.paused`, `profile`, and `selfcheck_sandbox`.
+///
+/// This also runs over persisted capabilities when a Worker claims a job, so
+/// it deliberately does not apply the per-heartbeat byte budget: a completed
+/// multi-page inventory can legitimately be larger than one heartbeat.
 pub fn validate_capabilities(raw_json: &str) -> Result<ValidatedCapabilities, DomainError> {
     let parsed: Value = if raw_json.trim().is_empty() {
         Value::Object(Map::new())
@@ -174,6 +239,9 @@ pub fn validate_capabilities(raw_json: &str) -> Result<ValidatedCapabilities, Do
     obj.remove("profile_inventory_at");
     // Hardware is stored in its own column after whitelist sanitization.
     let hardware = obj.remove("hardware");
+    // Never persist fields this Host does not understand. Without this bound,
+    // a client could store an arbitrarily large unknown value in the row.
+    obj.retain(|key, _| CAPABILITY_FIELDS.contains(&key.as_str()));
 
     let protocol_version = match obj.get("protocol_version") {
         None | Some(Value::Null) => None,
@@ -440,4 +508,41 @@ pub fn eligible_memory_tiers(worker_tier: MemoryTier) -> Vec<String> {
         .filter(|tier| tier.rank() <= worker_tier.rank())
         .map(|tier| tier.as_str().to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn capabilities_drop_unknown_top_level_fields() {
+        let caps = validate_capabilities(
+            r#"{"protocol_version":2,"kinds":["L1"],"unknown_blob":{"nested":["drop"]}}"#,
+        )
+        .expect("valid capabilities");
+
+        let stored: Value = serde_json::from_str(&caps.sanitized_json).expect("sanitized JSON");
+        assert_eq!(stored["protocol_version"], json!(2));
+        assert_eq!(stored["kinds"], json!(["L1"]));
+        assert!(stored.get("unknown_blob").is_none());
+    }
+
+    #[test]
+    fn capabilities_at_protocol_limit_are_accepted_and_larger_are_rejected() {
+        let prefix = r#"{"protocol_version":2,"toolchain":""#;
+        let suffix = r#""}"#;
+        let padding = MAX_CAPABILITIES_BYTES - prefix.len() - suffix.len();
+        let raw = format!("{prefix}{}{suffix}", "a".repeat(padding));
+        assert_eq!(raw.len(), MAX_CAPABILITIES_BYTES);
+        validate_heartbeat_capabilities(&raw).expect("the documented protocol limit is inclusive");
+
+        let too_large = format!("{raw} ");
+        assert!(matches!(
+            validate_heartbeat_capabilities(&too_large),
+            Err(DomainError::BadRequest(message)) if message.contains("exceeds")
+        ));
+        validate_capabilities(&too_large)
+            .expect("the heartbeat budget does not apply to persisted merged inventories");
+    }
 }
