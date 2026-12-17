@@ -662,15 +662,9 @@ pub async fn apply_report_result(
                 "a no_credit batch cannot be replayed as reversed".into(),
             ));
         }
-        let reversed = reverse_report_batch(
-            &mut tx,
-            &subject,
-            desk,
-            submission_id,
-            &frozen_members,
-            now,
-        )
-        .await?;
+        let reversed =
+            reverse_report_batch(&mut tx, &subject, desk, submission_id, &frozen_members, now)
+                .await?;
         if already_confirmed && previously_verdict.as_deref() == Some("reversed") && reversed == 0 {
             // Idempotent replay: the batch was already reversed and the
             // ledger holds exactly one reversal per settled event.
@@ -788,15 +782,8 @@ pub async fn apply_report_result(
             // Defensive: a batch recorded as reversed must have a zero net
             // ledger baseline before the corrected settlement is booked
             // (also repairs a legacy row where only the staging flag moved).
-            reverse_report_batch(
-                &mut tx,
-                &subject,
-                desk,
-                submission_id,
-                &frozen_members,
-                now,
-            )
-            .await?;
+            reverse_report_batch(&mut tx, &subject, desk, submission_id, &frozen_members, now)
+                .await?;
         }
         // Validate the complete UID set against the frozen members that are
         // currently bound to a GitHub UID. First settlement uses the frozen
@@ -804,9 +791,7 @@ pub async fn apply_report_result(
         // of the reversed posted receipt when it is recorded.
         let required_uids: std::collections::BTreeSet<u64> = if resettle_after_reversal {
             match &previously_awards {
-                Some(stored) if !stored.is_empty() => {
-                    stored.iter().map(|(uid, _)| *uid).collect()
-                }
+                Some(stored) if !stored.is_empty() => stored.iter().map(|(uid, _)| *uid).collect(),
                 _ => expected.keys().copied().collect(),
             }
         } else {
