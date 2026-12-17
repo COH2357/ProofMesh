@@ -29,6 +29,9 @@ pub struct MockVerificationJob {
     pub status: String,
     pub worker_id: Option<String>,
     pub worker_member_id: Option<String>,
+    pub worker_admission: Option<String>,
+    pub baseline_id: Option<String>,
+    pub required_profile: String,
     pub claim_id: Option<String>,
     pub lease_epoch: i32,
     pub lease_expires_at: Option<f64>,
@@ -72,6 +75,9 @@ impl Default for MockVerificationJob {
             status: "QUEUED".into(),
             worker_id: None,
             worker_member_id: None,
+            worker_admission: None,
+            baseline_id: None,
+            required_profile: "basic".into(),
             claim_id: None,
             lease_epoch: 0,
             lease_expires_at: None,
@@ -433,6 +439,13 @@ impl VerifierQueueRepository for MockQueueRepo {
                         && (req.job_classes.is_empty() || req.job_classes.contains(&j.job_class))
                         && (req.memory_tiers.is_empty()
                             || req.memory_tiers.contains(&j.memory_tier))
+                        && (req.worker_baseline_id.as_deref().is_none_or(|baseline| {
+                            j.baseline_id
+                                .as_deref()
+                                .is_none_or(|job_baseline| job_baseline == baseline)
+                        }))
+                        && (req.worker_admission_tier.as_deref() != Some("basic")
+                            || (j.required_profile != "heavy" && j.kind != "L2"))
                         && !j.expires_at.is_some_and(|exp| exp <= req.now)
                         && (!j.affinity_until.is_some_and(|until| until > req.now)
                             || j.preferred_member_id == req.worker_member_id)
@@ -460,6 +473,7 @@ impl VerifierQueueRepository for MockQueueRepo {
             job.status = "CLAIMED".into();
             job.worker_id = Some(req.worker_id.clone());
             job.worker_member_id = req.worker_member_id.clone();
+            job.worker_admission = req.worker_admission.clone();
             job.claim_id = req.claim_id.clone();
             job.attempts += 1;
             job.lease_epoch += 1;

@@ -2193,3 +2193,185 @@ async fn postgres_claim_verification_job_replays_the_same_claim_id() {
     admin.close().await;
     result.unwrap();
 }
+
+#[tokio::test]
+async fn postgres_verification_lease_writeback_revalidates_admission_and_trust() {
+    let Ok(dsn) = env::var("PROOFMESH_DATABASE_URL") else {
+        if env::var("PROOFMESH_REQUIRE_PG_TEST").as_deref() == Ok("1") {
+            panic!("PROOFMESH_REQUIRE_PG_TEST=1 requires PROOFMESH_DATABASE_URL");
+        }
+        eprintln!("Skipping verification lease fence contract (PROOFMESH_DATABASE_URL unset)");
+        return;
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let schema = format!("pm_lease_{}_{}", std::process::id(), nanos % 1_000_000_000);
+    let admin = PgPoolHandle::connect(&PgPoolConfig::new(&dsn))
+        .await
+        .unwrap();
+    sqlx::query(&format!("CREATE SCHEMA \"{schema}\""))
+        .execute(admin.pool())
+        .await
+        .unwrap();
+    let dsn_for_task = dsn.clone();
+    let schema_for_task = schema.clone();
+    let local = tokio::task::LocalSet::new();
+    let result = local
+        .run_until(local.spawn_local(async move {
+            bootstrap::migrate(&PgPoolConfig::new(&dsn_for_task).with_schema(&schema_for_task))
+                .await;
+            exercise_verification_lease_fence(&dsn_for_task, &schema_for_task).await;
+        }))
+        .await;
+    sqlx::query(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"))
+        .execute(admin.pool())
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+
+async fn exercise_verification_lease_fence(dsn: &str, schema: &str) {
+    let pool = PgPoolHandle::connect(&PgPoolConfig {
+        max_connections: 4,
+        acquire_timeout: Duration::from_secs(10),
+        statement_timeout: Some(Duration::from_secs(15)),
+        ..PgPoolConfig::new(dsn).with_schema(schema)
+    })
+    .await
+    .unwrap();
+    let repo = PgRepositories::new(pool.clone())
+        .with_notify_channel(queue_channel_for_schema(Some(schema)));
+    sqlx::query(
+        "INSERT INTO verifier_workers(worker_id,trusted,member_id,backend,worker_version,
+             max_concurrency,last_heartbeat_at)
+         VALUES ('w-fence',1,'alice','lean','2.14.0',4,100.0)",
+    )
+    .execute(pool.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO verification_jobs(job_id,kind,backend,status,source,created_at,
+             worker_id,worker_member_id,worker_admission,lease_epoch,lease_expires_at,
+             attempts,max_attempts,started_at,baseline_id,required_profile,trust_tier)
+         VALUES ('vj-fence','L1','lean','CLAIMED','s',100.0,
+             'w-fence','alice','adm-fence',1,500.0,1,3,100.0,'base-1','heavy','AUTHORITATIVE')",
+    )
+    .execute(pool.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO verifier_admissions(token_hash,member_id,worker_id,tier,baseline_id,expires_at)
+         VALUES ('adm-fence','alice','w-fence','heavy','base-1',400.0)",
+    )
+    .execute(pool.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO verification_attempts(job_id,epoch,worker_id,member_id,wait_seconds,retry)
+         VALUES ('vj-fence',1,'w-fence','alice',0.0,0)",
+    )
+    .execute(pool.pool())
+    .await
+    .unwrap();
+    let heartbeat = HeartbeatJobRequest {
+        job_id: "vj-fence".into(),
+        worker_id: "w-fence".into(),
+        lease_epoch: 1,
+        lease_ttl_seconds: 60.0,
+        now: 200.0,
+    };
+    let complete = CompleteVerificationJobRequest {
+        job_id: "vj-fence".into(),
+        worker_id: "w-fence".into(),
+        lease_epoch: 1,
+        terminal_status: VerificationTerminalStatus::Done,
+        result_json: Some("{}".into()),
+        completion_digest: None,
+        execution_class: None,
+        retryable: Some(true),
+        counts_toward_job_outcome: Some(true),
+        now: 201.0,
+    };
+    repo.heartbeat_verification_job(&heartbeat).await.unwrap();
+
+    for mutation in [
+        "UPDATE verifier_admissions SET expires_at=150.0 WHERE token_hash='adm-fence'",
+        "UPDATE verifier_admissions SET expires_at=400.0, baseline_id='base-2' WHERE token_hash='adm-fence'",
+        "UPDATE verifier_admissions SET baseline_id='base-1', tier='basic' WHERE token_hash='adm-fence'",
+        "UPDATE verifier_admissions SET tier='heavy' WHERE token_hash='adm-fence'",
+        "UPDATE verifier_workers SET member_id='bob' WHERE worker_id='w-fence'",
+        "UPDATE verifier_workers SET member_id='alice', trusted=0 WHERE worker_id='w-fence'",
+    ] {
+        sqlx::query(mutation).execute(pool.pool()).await.unwrap();
+        assert!(
+            matches!(
+                repo.heartbeat_verification_job(&heartbeat).await,
+                Err(DataError::Conflict(_))
+            ),
+            "heartbeat must reject after {mutation}"
+        );
+        assert!(
+            matches!(
+                repo.complete_verification_job(&complete).await,
+                Err(DataError::Conflict(_))
+            ),
+            "complete must reject after {mutation}"
+        );
+    }
+    let status: String = sqlx::query_scalar("SELECT status FROM verification_jobs WHERE job_id='vj-fence'")
+        .fetch_one(pool.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "CLAIMED");
+    sqlx::query("UPDATE verifier_workers SET trusted=1 WHERE worker_id='w-fence'")
+        .execute(pool.pool())
+        .await
+        .unwrap();
+    repo.heartbeat_verification_job(&heartbeat).await.unwrap();
+    repo.complete_verification_job(&complete).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM verification_jobs WHERE job_id='vj-fence'")
+        .fetch_one(pool.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "DONE");
+
+    // Claim-time admission baseline/tier filters are applied in SQL as well.
+    sqlx::query(
+        "INSERT INTO verification_jobs(job_id,kind,backend,source,created_at,priority,
+             baseline_id,required_profile,trust_tier,seq)
+         VALUES ('vj-other-base','L1','lean','s',250.0,30,'base-2','basic','DRAFT',10),
+                ('vj-heavy','L1','lean','s',250.0,20,'base-1','heavy','DRAFT',11),
+                ('vj-ok','L1','lean','s',250.0,10,'base-1','basic','DRAFT',12)",
+    )
+    .execute(pool.pool())
+    .await
+    .unwrap();
+    let claim = |baseline: Option<&str>, tier: Option<&str>| ClaimVerificationJobRequest {
+        caller_trusted: true,
+        worker_id: "w-fence".into(),
+        worker_member_id: Some("alice".into()),
+        backend: "lean".into(),
+        kinds: vec!["L1".into()],
+        worker_admission: Some("adm-fence".into()),
+        worker_baseline_id: baseline.map(str::to_owned),
+        worker_admission_tier: tier.map(str::to_owned),
+        lease_ttl_seconds: 60.0,
+        now: 300.0,
+        ..Default::default()
+    };
+    let basic = repo
+        .claim_verification_job(&claim(Some("base-1"), Some("basic")))
+        .await
+        .unwrap()
+        .expect("basic admission claims basic baseline job");
+    assert_eq!(basic.job_id, "vj-ok");
+    let heavy = repo
+        .claim_verification_job(&claim(Some("base-1"), Some("heavy")))
+        .await
+        .unwrap()
+        .expect("heavy admission claims heavy baseline job");
+    assert_eq!(heavy.job_id, "vj-heavy");
+}

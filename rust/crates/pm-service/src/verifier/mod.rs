@@ -140,6 +140,16 @@ fn check_worker_ownership(
     Ok(())
 }
 
+/// A `basic` admission may only serve basic-tier work (L1/AXIOMS); `heavy`
+/// covers every verification job kind, including L2.
+fn admission_tier_allows_job(tier: &str, required_profile: &str, kind: &str) -> bool {
+    match tier {
+        "heavy" => true,
+        "basic" => required_profile != "heavy" && kind != "L2",
+        _ => false,
+    }
+}
+
 fn validate_completion_report(
     report: &pm_domain::VerifyResultReport,
     expected_backend: &str,
@@ -350,6 +360,8 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
                 "shared drafts require participant self-checks".into(),
             ));
         }
+        let mut worker_baseline_id = None;
+        let mut worker_admission_tier = None;
         if let Some(ref token_hash) = input.admission_token_hash {
             let grant = self
                 .repo
@@ -361,11 +373,14 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
                 })?;
             if grant.worker_id != worker.worker_id
                 || worker.member_id.as_deref() != Some(grant.member_id.as_str())
+                || !matches!(grant.tier.as_str(), "basic" | "heavy")
             {
                 return Err(DomainError::Forbidden(
                     "verifier admission does not match worker identity".into(),
                 ));
             }
+            worker_baseline_id = Some(grant.baseline_id.clone());
+            worker_admission_tier = Some(grant.tier.clone());
         } else if worker.backend == "lean"
             && !participant_shared_drafts
             && !(only_own && worker.selfcheck_interval.is_some() && input.instance_id.is_some())
@@ -440,6 +455,8 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
             worker_id: worker.worker_id,
             worker_member_id: worker.member_id,
             worker_admission: input.admission_token_hash.clone(),
+            worker_baseline_id,
+            worker_admission_tier,
             claim_id: input.claim_id.clone(),
             backend: input.backend.clone(),
             kinds,
@@ -487,6 +504,54 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
         Ok(claimed)
     }
 
+    /// Revalidate the admission/trust scope captured when a verification job
+    /// was claimed before allowing a lease renewal or writeback.
+    async fn validate_verification_lease_scope(
+        &self,
+        caller: &WorkerCaller,
+        worker: &WorkerControlRecord,
+        job: &pm_data::VerificationJobContext,
+        now: f64,
+    ) -> Result<(), DomainError> {
+        if job.trust_tier == "AUTHORITATIVE"
+            && !(worker.trusted && (caller.trusted_verifier || caller.is_admin()))
+        {
+            return Err(DomainError::Forbidden(
+                "authoritative verification lease requires a trusted worker and caller".into(),
+            ));
+        }
+        let Some(token_hash) = job
+            .worker_admission
+            .as_deref()
+            .filter(|hash| !hash.is_empty())
+        else {
+            return Ok(());
+        };
+        let grant = self
+            .repo
+            .get_active_admission(token_hash, now)
+            .await
+            .map_err(DataError::into_domain)?
+            .ok_or_else(|| {
+                DomainError::Forbidden("verification admission expired or unknown".into())
+            })?;
+        if grant.worker_id != worker.worker_id
+            || job.worker_id.as_deref() != Some(worker.worker_id.as_str())
+            || job.worker_member_id.as_deref() != Some(grant.member_id.as_str())
+            || worker.member_id.as_deref() != Some(grant.member_id.as_str())
+            || job
+                .baseline_id
+                .as_deref()
+                .is_some_and(|baseline| baseline != grant.baseline_id)
+            || !admission_tier_allows_job(&grant.tier, &job.required_profile, &job.kind)
+        {
+            return Err(DomainError::Forbidden(
+                "verification admission does not match the claimed job".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Renew a claimed verification job lease (fenced by worker_id + lease_epoch + expiry).
     pub async fn heartbeat_verification_job(
         &self,
@@ -509,6 +574,23 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
                 DomainError::NotFound(format!("worker {worker_id} is not registered"))
             })?;
         check_worker_ownership(caller, &worker)?;
+        let job = self
+            .repo
+            .get_verification_job_context(job_id)
+            .await
+            .map_err(DataError::into_domain)?
+            .ok_or_else(|| {
+                DomainError::Conflict("stale or mismatched verification job lease".into())
+            })?;
+        if job.status != "CLAIMED"
+            || job.worker_id.as_deref() != Some(worker.worker_id.as_str())
+        {
+            return Err(DomainError::Conflict(
+                "stale or mismatched verification job lease".into(),
+            ));
+        }
+        self.validate_verification_lease_scope(caller, &worker, &job, now)
+            .await?;
         self.repo
             .heartbeat_verification_job(&HeartbeatJobRequest {
                 job_id: job_id.to_string(),
@@ -549,6 +631,15 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
             .ok_or_else(|| {
                 DomainError::Conflict("stale or mismatched verification job lease".into())
             })?;
+        if job.status != "CLAIMED"
+            || job.worker_id.as_deref() != Some(worker.worker_id.as_str())
+        {
+            return Err(DomainError::Conflict(
+                "stale or mismatched verification job lease".into(),
+            ));
+        }
+        self.validate_verification_lease_scope(caller, &worker, &job, now)
+            .await?;
         // The Python verifier always reports Docker for L2, including Lean workers.
         let expected_backend = if job.kind == "L2" {
             "docker"

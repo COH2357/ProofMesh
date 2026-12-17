@@ -472,6 +472,13 @@ impl VerifierWorkerRepository for MockVerifierRepo {
                     attempts: job.attempts,
                     max_attempts: job.max_attempts,
                     replica_count: job.replica_members.len() as i32,
+                    status: job.status.clone(),
+                    worker_id: job.worker_id.clone(),
+                    worker_member_id: job.worker_member_id.clone(),
+                    worker_admission: job.worker_admission.clone(),
+                    baseline_id: job.baseline_id.clone(),
+                    required_profile: job.required_profile.clone(),
+                    trust_tier: job.trust_tier.clone(),
                 });
             }
         });

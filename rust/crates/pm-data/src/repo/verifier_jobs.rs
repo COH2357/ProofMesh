@@ -180,6 +180,8 @@ impl VerifierQueueRepository for PgRepositories {
             .bind(req.drafts_only)
             .bind(req.caller_trusted)
             .bind(req.participant_shared_drafts)
+            .bind(&req.worker_baseline_id)
+            .bind(&req.worker_admission_tier)
             .fetch_optional(&mut *tx)
             .await?;
 
@@ -761,6 +763,9 @@ WITH candidate AS (
           ))
       ))
       AND (required_replicas <= 1 OR NOT (replica_members::jsonb ? COALESCE(NULLIF($6, ''), 'worker:' || $7)))
+      AND ($15::text IS NULL OR job.baseline_id IS NULL OR job.baseline_id = $15)
+      AND ($16::text IS NULL OR $16 = 'heavy'
+           OR (job.required_profile <> 'heavy' AND job.kind <> 'L2'))
       AND EXISTS (
           SELECT 1 FROM verifier_workers AS worker
           CROSS JOIN LATERAL (SELECT CASE
@@ -855,6 +860,29 @@ WHERE job_id = $1
   AND worker_id = $2
   AND lease_epoch = $3
   AND lease_expires_at > $4
+  AND (
+      NULLIF(worker_admission, '') IS NULL
+      OR EXISTS (
+          SELECT 1 FROM verifier_admissions a
+          JOIN verifier_workers w ON w.worker_id = verification_jobs.worker_id
+          WHERE a.token_hash = verification_jobs.worker_admission
+            AND a.worker_id = verification_jobs.worker_id
+            AND a.member_id = verification_jobs.worker_member_id
+            AND w.member_id = a.member_id
+            AND a.expires_at > $4
+            AND (verification_jobs.baseline_id IS NULL
+                 OR a.baseline_id = verification_jobs.baseline_id)
+            AND (a.tier = 'heavy'
+                 OR (verification_jobs.required_profile <> 'heavy' AND verification_jobs.kind <> 'L2'))
+      )
+  )
+  AND (
+      trust_tier <> 'AUTHORITATIVE'
+      OR EXISTS (
+          SELECT 1 FROM verifier_workers w2
+          WHERE w2.worker_id = verification_jobs.worker_id AND w2.trusted = 1
+      )
+  )
 FOR UPDATE";
 
 const HEARTBEAT_VERIFICATION_JOB: &str = "
@@ -865,6 +893,29 @@ WHERE job_id = $2
   AND worker_id = $3
   AND lease_epoch = $4
   AND lease_expires_at > $5
+  AND (
+      NULLIF(worker_admission, '') IS NULL
+      OR EXISTS (
+          SELECT 1 FROM verifier_admissions a
+          JOIN verifier_workers w ON w.worker_id = verification_jobs.worker_id
+          WHERE a.token_hash = verification_jobs.worker_admission
+            AND a.worker_id = verification_jobs.worker_id
+            AND a.member_id = verification_jobs.worker_member_id
+            AND w.member_id = a.member_id
+            AND a.expires_at > $5
+            AND (verification_jobs.baseline_id IS NULL
+                 OR a.baseline_id = verification_jobs.baseline_id)
+            AND (a.tier = 'heavy'
+                 OR (verification_jobs.required_profile <> 'heavy' AND verification_jobs.kind <> 'L2'))
+      )
+  )
+  AND (
+      trust_tier <> 'AUTHORITATIVE'
+      OR EXISTS (
+          SELECT 1 FROM verifier_workers w2
+          WHERE w2.worker_id = verification_jobs.worker_id AND w2.trusted = 1
+      )
+  )
 RETURNING lease_expires_at";
 
 const FINISH_VERIFICATION_JOB: &str = "
@@ -880,6 +931,29 @@ WHERE job_id = $6
   AND worker_id = $7
   AND lease_epoch = $8
   AND lease_expires_at > $9
+  AND (
+      NULLIF(worker_admission, '') IS NULL
+      OR EXISTS (
+          SELECT 1 FROM verifier_admissions a
+          JOIN verifier_workers w ON w.worker_id = verification_jobs.worker_id
+          WHERE a.token_hash = verification_jobs.worker_admission
+            AND a.worker_id = verification_jobs.worker_id
+            AND a.member_id = verification_jobs.worker_member_id
+            AND w.member_id = a.member_id
+            AND a.expires_at > $9
+            AND (verification_jobs.baseline_id IS NULL
+                 OR a.baseline_id = verification_jobs.baseline_id)
+            AND (a.tier = 'heavy'
+                 OR (verification_jobs.required_profile <> 'heavy' AND verification_jobs.kind <> 'L2'))
+      )
+  )
+  AND (
+      trust_tier <> 'AUTHORITATIVE'
+      OR EXISTS (
+          SELECT 1 FROM verifier_workers w2
+          WHERE w2.worker_id = verification_jobs.worker_id AND w2.trusted = 1
+      )
+  )
 RETURNING started_at";
 
 const FINISH_QUORUM_VERIFICATION_JOB: &str = "
@@ -898,6 +972,29 @@ WHERE job_id = $9
   AND worker_id = $10
   AND lease_epoch = $11
   AND lease_expires_at > $12
+  AND (
+      NULLIF(worker_admission, '') IS NULL
+      OR EXISTS (
+          SELECT 1 FROM verifier_admissions a
+          JOIN verifier_workers w ON w.worker_id = verification_jobs.worker_id
+          WHERE a.token_hash = verification_jobs.worker_admission
+            AND a.worker_id = verification_jobs.worker_id
+            AND a.member_id = verification_jobs.worker_member_id
+            AND w.member_id = a.member_id
+            AND a.expires_at > $12
+            AND (verification_jobs.baseline_id IS NULL
+                 OR a.baseline_id = verification_jobs.baseline_id)
+            AND (a.tier = 'heavy'
+                 OR (verification_jobs.required_profile <> 'heavy' AND verification_jobs.kind <> 'L2'))
+      )
+  )
+  AND (
+      trust_tier <> 'AUTHORITATIVE'
+      OR EXISTS (
+          SELECT 1 FROM verifier_workers w2
+          WHERE w2.worker_id = verification_jobs.worker_id AND w2.trusted = 1
+      )
+  )
 RETURNING started_at";
 
 const REQUEUE_QUORUM_VERIFICATION_JOB: &str = "
@@ -917,6 +1014,29 @@ WHERE job_id = $3
   AND worker_id = $4
   AND lease_epoch = $5
   AND lease_expires_at > $6
+  AND (
+      NULLIF(worker_admission, '') IS NULL
+      OR EXISTS (
+          SELECT 1 FROM verifier_admissions a
+          JOIN verifier_workers w ON w.worker_id = verification_jobs.worker_id
+          WHERE a.token_hash = verification_jobs.worker_admission
+            AND a.worker_id = verification_jobs.worker_id
+            AND a.member_id = verification_jobs.worker_member_id
+            AND w.member_id = a.member_id
+            AND a.expires_at > $6
+            AND (verification_jobs.baseline_id IS NULL
+                 OR a.baseline_id = verification_jobs.baseline_id)
+            AND (a.tier = 'heavy'
+                 OR (verification_jobs.required_profile <> 'heavy' AND verification_jobs.kind <> 'L2'))
+      )
+  )
+  AND (
+      trust_tier <> 'AUTHORITATIVE'
+      OR EXISTS (
+          SELECT 1 FROM verifier_workers w2
+          WHERE w2.worker_id = verification_jobs.worker_id AND w2.trusted = 1
+      )
+  )
 RETURNING started_at";
 
 const EXPIRE_QUORUM_VERIFICATION_JOB: &str = "
@@ -938,6 +1058,29 @@ WHERE job_id = $4
   AND worker_id = $5
   AND lease_epoch = $6
   AND lease_expires_at > $7
+  AND (
+      NULLIF(worker_admission, '') IS NULL
+      OR EXISTS (
+          SELECT 1 FROM verifier_admissions a
+          JOIN verifier_workers w ON w.worker_id = verification_jobs.worker_id
+          WHERE a.token_hash = verification_jobs.worker_admission
+            AND a.worker_id = verification_jobs.worker_id
+            AND a.member_id = verification_jobs.worker_member_id
+            AND w.member_id = a.member_id
+            AND a.expires_at > $7
+            AND (verification_jobs.baseline_id IS NULL
+                 OR a.baseline_id = verification_jobs.baseline_id)
+            AND (a.tier = 'heavy'
+                 OR (verification_jobs.required_profile <> 'heavy' AND verification_jobs.kind <> 'L2'))
+      )
+  )
+  AND (
+      trust_tier <> 'AUTHORITATIVE'
+      OR EXISTS (
+          SELECT 1 FROM verifier_workers w2
+          WHERE w2.worker_id = verification_jobs.worker_id AND w2.trusted = 1
+      )
+  )
 RETURNING started_at";
 
 // Capture the attempt start time while locking the claimed row. PostgreSQL 16
@@ -951,6 +1094,29 @@ WITH claimed AS (
       AND worker_id = $4
       AND lease_epoch = $5
       AND lease_expires_at > $6
+      AND (
+          NULLIF(verification_jobs.worker_admission, '') IS NULL
+          OR EXISTS (
+              SELECT 1 FROM verifier_admissions a
+              JOIN verifier_workers w ON w.worker_id = verification_jobs.worker_id
+              WHERE a.token_hash = verification_jobs.worker_admission
+                AND a.worker_id = verification_jobs.worker_id
+                AND a.member_id = verification_jobs.worker_member_id
+                AND w.member_id = a.member_id
+                AND a.expires_at > $6
+                AND (verification_jobs.baseline_id IS NULL
+                     OR a.baseline_id = verification_jobs.baseline_id)
+                AND (a.tier = 'heavy'
+                     OR (verification_jobs.required_profile <> 'heavy' AND verification_jobs.kind <> 'L2'))
+          )
+      )
+      AND (
+          verification_jobs.trust_tier <> 'AUTHORITATIVE'
+          OR EXISTS (
+              SELECT 1 FROM verifier_workers w2
+              WHERE w2.worker_id = verification_jobs.worker_id AND w2.trusted = 1
+          )
+      )
     FOR UPDATE
 )
 UPDATE verification_jobs j
