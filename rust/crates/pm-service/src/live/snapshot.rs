@@ -75,7 +75,7 @@ pub(super) fn project<R, S: SystemRepository>(
     for lease in &raw.active_leases {
         if let Some(owner) = lease.claimed_by.as_deref().or(lease.member_key.as_deref()) {
             let member = owner.split(':').next().unwrap_or(owner).trim();
-            let p=provers.entry(member.into()).or_insert_with(||json!({"member":member,"last_seen_at":lease.last_seen_at,"last_action":clip_snapshot_text(&lease.last_action, SNAPSHOT_LAST_ACTION_BYTES),"model_id":clip_snapshot_text(&lease.model_id, super::tiers::MAX_MODEL_ID_BYTES),"harness":clip_snapshot_text(&lease.harness, super::tiers::MAX_HARNESS_BYTES),"leased_nodes":0}));
+            let p=provers.entry(member.into()).or_insert_with(||json!({"member":member,"last_seen_at":lease.last_seen_at,"last_action":clip_snapshot_text(&lease.last_action, SNAPSHOT_LAST_ACTION_BYTES),"model_id":clip_snapshot_text(&lease.model_id, super::tiers::MAX_MODEL_ID_BYTES),"harness":clip_snapshot_text(lease.harness.as_deref().unwrap_or("unknown"), super::tiers::MAX_HARNESS_BYTES),"leased_nodes":0}));
             p["leased_nodes"] = json!(p["leased_nodes"].as_i64().unwrap_or(0) + 1);
         }
     }
