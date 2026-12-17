@@ -51,15 +51,18 @@ pub struct StagedProblemPass {
     pub captured_at: f64,
     /// True once a confirmed score has been drained into the ledger.
     pub confirmed: bool,
-    /// Points actually appended at confirmation (0 when unsplitable).
+    /// Points actually appended at confirmation (0 when unsplitable). After a
+    /// receiver `reversed` verdict this keeps the last posted settlement's
+    /// amount as history while the ledger rows plus reversals net to zero.
     pub confirmed_points: f64,
-    /// The verdict that settled this batch: `posted`, `no_credit` or
-    /// `manual`. Absent in older documents (treated as unknown, compared
-    /// against the recorded ledger rows instead).
+    /// The verdict that settled this batch: `posted`, `reversed`,
+    /// `no_credit` or `manual`. Absent in older documents (treated as
+    /// unknown, compared against the recorded ledger rows instead).
     #[serde(default)]
     pub confirmed_verdict: Option<String>,
-    /// Per-UID awards recorded when the batch settled (`posted`) or an empty
-    /// list for `no_credit`; absent in older documents.
+    /// Per-UID awards recorded when the batch settled (`posted`), kept as
+    /// history when later `reversed`, or an empty list for `no_credit`;
+    /// absent in older documents.
     #[serde(default)]
     pub confirmed_awards: Option<Vec<(u64, f64)>>,
     // --- transport (S2 v2) optional payload fields; absent in v1 staging docs ---

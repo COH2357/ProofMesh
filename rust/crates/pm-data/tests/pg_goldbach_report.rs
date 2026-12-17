@@ -6,7 +6,7 @@
 //! whole apply is a no-op so a batch is never resolved without its awards.
 
 use pm_data::{
-    goldbach_report::{apply_report_result, ReportOutcome},
+    goldbach_report::{apply_report_result, ApplyOutcome, ReportOutcome},
     problem_pass::load_staging,
     PgPoolConfig, PgPoolHandle,
 };
@@ -50,6 +50,56 @@ async fn item_confirmed(pool: &PgPoolHandle, receipt_key: &str) -> (bool, f64) {
         .find(|item| item.receipt_key == receipt_key)
         .map(|item| (item.confirmed, item.confirmed_points))
         .unwrap_or((false, -1.))
+}
+
+async fn item_details(
+    pool: &PgPoolHandle,
+    receipt_key: &str,
+) -> (bool, f64, Option<String>, Option<Vec<(u64, f64)>>) {
+    let staging = load_staging(pool).await.unwrap();
+    let item = staging
+        .items
+        .iter()
+        .find(|item| item.receipt_key == receipt_key)
+        .unwrap();
+    (
+        item.confirmed,
+        item.confirmed_points,
+        item.confirmed_verdict.clone(),
+        item.confirmed_awards.clone(),
+    )
+}
+
+async fn total_balance(pool: &PgPoolHandle, member_id: &str) -> f64 {
+    sqlx::query_scalar(
+        "SELECT COALESCE(SUM(points), 0)::float8 FROM internal_score_events WHERE member_id=$1",
+    )
+    .bind(member_id)
+    .fetch_one(pool.pool())
+    .await
+    .unwrap()
+}
+
+async fn problem_pass_count_for_subject(pool: &PgPoolHandle, subject: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM internal_score_events WHERE source='problem_pass' AND subject=$1",
+    )
+    .bind(subject)
+    .fetch_one(pool.pool())
+    .await
+    .unwrap()
+}
+
+async fn reversal_count_for_subject(pool: &PgPoolHandle, subject: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM internal_score_events r
+         JOIN internal_score_events o ON o.event_id = r.reversal_of
+         WHERE r.source='reversal' AND o.subject=$1",
+    )
+    .bind(subject)
+    .fetch_one(pool.pool())
+    .await
+    .unwrap()
 }
 
 async fn set_switch(pool: &PgPoolHandle, name: &str, enabled: bool) {
@@ -343,4 +393,256 @@ async fn postgres_report_contract() {
     .await
     .unwrap();
     assert_eq!(replay, pm_data::goldbach_report::ApplyOutcome::Applied);
+}
+
+#[tokio::test]
+async fn postgres_report_reversed_reverses_ledger_and_allows_correction() {
+    let Some(dsn) = test_dsn() else {
+        return;
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let schema = format!(
+        "pm_report_rev_{}_{}",
+        std::process::id(),
+        nanos % 1_000_000_000
+    );
+    let admin = PgPoolHandle::connect(&PgPoolConfig::new(&dsn))
+        .await
+        .unwrap();
+    pm_data::ensure_migration_schema(&admin, &schema)
+        .await
+        .unwrap();
+    let pool = PgPoolHandle::connect(&PgPoolConfig {
+        max_connections: 8,
+        acquire_timeout: Duration::from_secs(5),
+        statement_timeout: Some(Duration::from_secs(10)),
+        ..PgPoolConfig::new(&dsn).with_schema(&schema)
+    })
+    .await
+    .expect("connect test schema");
+    pm_data::apply_schema_migrations(
+        &pool,
+        &pm_data::load_schema_bundle().unwrap(),
+        1_700_000_000.,
+    )
+    .await
+    .unwrap();
+
+    let now = 1_765_756_800.;
+    let roster: BTreeMap<String, (u64, String)> = [
+        ("m-r1".to_string(), (201, "r1".to_string())),
+        ("m-r2".to_string(), (202, "r2".to_string())),
+    ]
+    .into_iter()
+    .collect();
+    set_switch(&pool, "internal_score_ledger", true).await;
+    set_switch(&pool, "goldbach_report_enabled", true).await;
+    let staging_items: Vec<serde_json::Value> = ["S5", "S6", "S7"]
+        .iter()
+        .map(|key| {
+            serde_json::json!({
+                "receipt_key": key,
+                "task_id": format!("L-{key}"),
+                "desk": "D2",
+                "ratio_vector": {"m-r1": 0.5, "m-r2": 0.5},
+                "captured_at": 1,
+                "confirmed": false,
+                "confirmed_points": 0,
+            })
+        })
+        .collect();
+    sqlx::query("INSERT INTO runtime_settings(name, value, version) VALUES($1, $2, 1)")
+        .bind("problem_pass_staging")
+        .bind(
+            serde_json::json!({"schema_version": 1, "captured_at": 1, "items": staging_items})
+                .to_string(),
+        )
+        .execute(pool.pool())
+        .await
+        .unwrap();
+
+    let subject = "D2:S5";
+
+    // 1. First posted settlement books one event per member.
+    let posted_a = ReportOutcome::Posted {
+        awards: vec![(201, 60), (202, 40)],
+    };
+    let outcome = apply_report_result(&pool, "D2", "S5", &posted_a, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-r1").await, 60.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 40.);
+    assert_eq!(problem_pass_count_for_subject(&pool, subject).await, 2);
+    assert_eq!(reversal_count_for_subject(&pool, subject).await, 0);
+    let (confirmed, points, verdict, awards) = item_details(&pool, "S5").await;
+    assert!(confirmed);
+    assert_eq!(points, 100.);
+    assert_eq!(verdict.as_deref(), Some("posted"));
+    assert_eq!(awards, Some(vec![(201, 60.), (202, 40.)]));
+
+    // 2. Reversed appends one negation per booked event and nets to zero,
+    //    while staging keeps the last posted settlement as history.
+    let outcome = apply_report_result(&pool, "D2", "S5", &ReportOutcome::Reversed, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-r1").await, 0.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 0.);
+    assert_eq!(problem_pass_count_for_subject(&pool, subject).await, 2);
+    assert_eq!(reversal_count_for_subject(&pool, subject).await, 2);
+    let reversal_pairs: Vec<(f64, f64)> = sqlx::query_as(
+        "SELECT o.points, r.points FROM internal_score_events r
+         JOIN internal_score_events o ON o.event_id=r.reversal_of
+         WHERE o.subject=$1 ORDER BY o.member_id",
+    )
+    .bind(subject)
+    .fetch_all(pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(reversal_pairs, vec![(60., -60.), (40., -40.)]);
+    let (confirmed, points, verdict, awards) = item_details(&pool, "S5").await;
+    assert!(confirmed);
+    assert_eq!(points, 100.);
+    assert_eq!(verdict.as_deref(), Some("reversed"));
+    assert_eq!(awards, Some(vec![(201, 60.), (202, 40.)]));
+
+    // 3. Replaying reversed is idempotent: no second reversal rows.
+    let outcome = apply_report_result(&pool, "D2", "S5", &ReportOutcome::Reversed, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(reversal_count_for_subject(&pool, subject).await, 2);
+    assert_eq!(total_balance(&pool, "m-r1").await, 0.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 0.);
+
+    // 4. A corrected posted verdict after reversed settles again under a new
+    //    settle-key generation; the net balance follows the new receipt.
+    let posted_b = ReportOutcome::Posted {
+        awards: vec![(201, 30), (202, 10)],
+    };
+    let outcome = apply_report_result(&pool, "D2", "S5", &posted_b, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-r1").await, 30.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 10.);
+    assert_eq!(problem_pass_count_for_subject(&pool, subject).await, 4);
+    assert_eq!(reversal_count_for_subject(&pool, subject).await, 2);
+    let (_, points, verdict, awards) = item_details(&pool, "S5").await;
+    assert_eq!(points, 40.);
+    assert_eq!(verdict.as_deref(), Some("posted"));
+    assert_eq!(awards, Some(vec![(201, 30.), (202, 10.)]));
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT idempotency_key FROM internal_score_events
+         WHERE source='problem_pass' AND member_id='m-r1' ORDER BY idempotency_key",
+    )
+    .fetch_all(pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        keys,
+        vec![
+            "D2:S5:settle:m-r1".to_string(),
+            "D2:S5:settle:m-r1:g2".to_string()
+        ]
+    );
+
+    // 5. Replaying the corrected posted verdict is idempotent.
+    let outcome = apply_report_result(&pool, "D2", "S5", &posted_b, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(problem_pass_count_for_subject(&pool, subject).await, 4);
+    assert_eq!(reversal_count_for_subject(&pool, subject).await, 2);
+    assert_eq!(total_balance(&pool, "m-r1").await, 30.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 10.);
+
+    // 6. A plain posted replay with a different split still conflicts.
+    let conflict = apply_report_result(
+        &pool,
+        "D2",
+        "S5",
+        &ReportOutcome::Posted {
+            awards: vec![(201, 40), (202, 0)],
+        },
+        &roster,
+        now,
+    )
+    .await
+    .expect_err("same-sum redistribution after posted must still conflict");
+    assert!(matches!(conflict, pm_data::DataError::Conflict(_)));
+    assert_eq!(total_balance(&pool, "m-r1").await, 30.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 10.);
+
+    // 7. A second reversed reverses the corrected generation, and a further
+    //    correction uses the next generation key.
+    let outcome = apply_report_result(&pool, "D2", "S5", &ReportOutcome::Reversed, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-r1").await, 0.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 0.);
+    assert_eq!(reversal_count_for_subject(&pool, subject).await, 4);
+    let (_, points, verdict, awards) = item_details(&pool, "S5").await;
+    assert_eq!(points, 40.);
+    assert_eq!(verdict.as_deref(), Some("reversed"));
+    assert_eq!(awards, Some(vec![(201, 30.), (202, 10.)]));
+
+    let posted_c = ReportOutcome::Posted {
+        awards: vec![(201, 20), (202, 20)],
+    };
+    let outcome = apply_report_result(&pool, "D2", "S5", &posted_c, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-r1").await, 20.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 20.);
+    assert_eq!(problem_pass_count_for_subject(&pool, subject).await, 6);
+    assert_eq!(reversal_count_for_subject(&pool, subject).await, 4);
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT idempotency_key FROM internal_score_events
+         WHERE source='problem_pass' AND member_id='m-r1' ORDER BY idempotency_key",
+    )
+    .fetch_all(pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        keys,
+        vec![
+            "D2:S5:settle:m-r1".to_string(),
+            "D2:S5:settle:m-r1:g2".to_string(),
+            "D2:S5:settle:m-r1:g3".to_string()
+        ]
+    );
+
+    // 8. Reversed before any posted settlement drains with zero ledger rows.
+    let outcome = apply_report_result(&pool, "D2", "S6", &ReportOutcome::Reversed, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    let (confirmed, points, verdict, awards) = item_details(&pool, "S6").await;
+    assert!(confirmed);
+    assert_eq!(points, 0.);
+    assert_eq!(verdict.as_deref(), Some("reversed"));
+    assert_eq!(awards, Some(Vec::new()));
+    assert_eq!(problem_pass_count_for_subject(&pool, "D2:S6").await, 0);
+    assert_eq!(reversal_count_for_subject(&pool, "D2:S6").await, 0);
+    assert_eq!(total_balance(&pool, "m-r1").await, 20.);
+    assert_eq!(total_balance(&pool, "m-r2").await, 20.);
+
+    // 9. Reversed over a no_credit batch is a conflict and leaves it intact.
+    apply_report_result(&pool, "D2", "S7", &ReportOutcome::NoCredit, &roster, now)
+        .await
+        .unwrap();
+    let conflict = apply_report_result(&pool, "D2", "S7", &ReportOutcome::Reversed, &roster, now)
+        .await
+        .expect_err("reversed over no_credit must conflict");
+    assert!(matches!(conflict, pm_data::DataError::Conflict(_)));
+    let (_, _, verdict, _) = item_details(&pool, "S7").await;
+    assert_eq!(verdict.as_deref(), Some("no_credit"));
+    assert_eq!(problem_pass_count_for_subject(&pool, "D2:S7").await, 0);
 }

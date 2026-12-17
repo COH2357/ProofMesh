@@ -15,13 +15,17 @@
 //! Amounts are authoritative on the main site: we ship weights, the main site
 //! computes awards and rejects client-specified amounts (contract). A
 //! `posted` award therefore becomes one `problem_pass` ledger event per UID;
-//! `no_credit` resolves the batch with zero events (revocation); `pending`
-//! keeps the batch for a later retry.
+//! `reversed` reverses every booked settlement event of the batch (the net
+//! balance returns to zero) and keeps the last posted total as history, while
+//! a later corrected `posted` verdict settles again under a new generation of
+//! settle keys; `no_credit` resolves the batch with zero events (revocation);
+//! `pending` keeps the batch for a later retry.
 
 use crate::DataError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
 use std::collections::BTreeMap;
 
 pub const REPORT_SWITCH_KEY: &str = "goldbach_report_enabled";
@@ -219,8 +223,11 @@ pub enum ReportOutcome {
     NoCredit,
     /// Settled: per-UID awards in whole points (the receiver's unit).
     Posted { awards: Vec<(u64, u64)> },
-    /// The receiver reversed an earlier posted batch: terminal, drain the pass
-    /// so the uploader stops retrying instead of treating it as an error.
+    /// The receiver reversed an earlier posted batch: reverse every booked
+    /// settlement event so the batch nets to zero, record the reversed state
+    /// and drain the pass so the uploader stops retrying. A later corrected
+    /// `posted` verdict for the same batch settles again against the reversed
+    /// baseline.
     Reversed,
 }
 
@@ -338,14 +345,188 @@ pub async fn receiver_url(pool: &crate::PgPoolHandle) -> Result<Option<String>, 
         .filter(|value| !value.is_empty()))
 }
 
+/// Append one `problem_pass` report settlement event under `key` and verify an
+/// existing row is the identical replay, mirroring the manual confirm path's
+/// ledger invariants.
+async fn append_settle_event(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    member_id: &str,
+    subject: &str,
+    points: f64,
+    now: f64,
+) -> Result<(), DataError> {
+    let inserted = sqlx::query(
+        "INSERT INTO internal_score_events
+            (event_id, source, member_id, subject, points, ratio_snapshot,
+             reversal_of, idempotency_key, created_at)
+         VALUES (gen_random_uuid()::text, 'problem_pass', $1, $2, $3, NULL, NULL, $4, $5)
+         ON CONFLICT (idempotency_key) DO NOTHING",
+    )
+    .bind(member_id)
+    .bind(subject)
+    .bind(points)
+    .bind(key)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    if inserted.rows_affected() == 1 {
+        return Ok(());
+    }
+    let stored: Option<(String, String, String, f64, Option<f64>)> = sqlx::query_as(
+        "SELECT source, member_id, subject, points, ratio_snapshot
+         FROM internal_score_events WHERE idempotency_key=$1",
+    )
+    .bind(key)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((source, stored_member, stored_subject, stored_points, stored_ratio)) = stored else {
+        return Err(DataError::Conflict(
+            "score ledger settle key could not be verified".into(),
+        ));
+    };
+    let identical = source == "problem_pass"
+        && stored_member == member_id
+        && stored_subject == subject
+        && stored_points == points
+        && stored_ratio.is_none();
+    if !identical {
+        return Err(DataError::Conflict(
+            "score ledger idempotency conflict on report settle key".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Next unused settle key generation for a corrected `posted` verdict after a
+/// reversal. The first settlement keeps `{desk}:{submission}:settle:{member}`;
+/// later generations append `:g2`, `:g3`, ... so the append-only ledger can
+/// hold the corrected settlement without reusing the reversed original key.
+async fn next_settle_key(
+    tx: &mut Transaction<'_, Postgres>,
+    base_key: &str,
+) -> Result<String, DataError> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT idempotency_key FROM internal_score_events
+         WHERE idempotency_key = $1 OR starts_with(idempotency_key, $1::text || ':g')",
+    )
+    .bind(base_key)
+    .fetch_all(&mut **tx)
+    .await?;
+    let prefix = format!("{base_key}:g");
+    let mut has_base = false;
+    let mut max_generation: Option<u32> = None;
+    for key in keys {
+        if key == base_key {
+            has_base = true;
+        } else if let Some(generation) = key
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.parse::<u32>().ok())
+            .filter(|generation| *generation >= 2)
+        {
+            max_generation = Some(match max_generation {
+                Some(current) => current.max(generation),
+                None => generation,
+            });
+        }
+    }
+    if !has_base {
+        return Ok(base_key.to_string());
+    }
+    let generation = max_generation
+        .map(|generation| generation.saturating_add(1))
+        .unwrap_or(2);
+    Ok(format!("{base_key}:g{generation}"))
+}
+
+/// Append the single reversal of every unreversed `problem_pass` settlement
+/// event of one report batch. Report-path events are identified by their batch
+/// `subject` (`desk:submission_id`); manually confirmed batches use their
+/// `receipt_key` as subject, so their exact settle keys are matched as well.
+/// The schema trigger re-checks that each reversal negates the original
+/// member and amount, keeping append-only semantics intact.
+async fn reverse_report_batch(
+    tx: &mut Transaction<'_, Postgres>,
+    subject: &str,
+    desk: &str,
+    submission_id: &str,
+    frozen_members: &std::collections::BTreeSet<String>,
+    now: f64,
+) -> Result<usize, DataError> {
+    let mut settle_keys: Vec<String> = frozen_members
+        .iter()
+        .map(|member| format!("{desk}:{submission_id}:settle:{member}"))
+        .collect();
+    settle_keys.sort();
+    settle_keys.dedup();
+    let rows: Vec<(String, String, f64)> = sqlx::query_as(
+        "SELECT o.event_id, o.member_id, o.points
+         FROM internal_score_events o
+         WHERE o.source='problem_pass'
+           AND (o.subject=$1 OR o.idempotency_key = ANY($2::text[]))
+           AND NOT EXISTS (
+               SELECT 1 FROM internal_score_events r WHERE r.reversal_of=o.event_id
+           )
+         ORDER BY o.created_at, o.event_id",
+    )
+    .bind(subject)
+    .bind(&settle_keys)
+    .fetch_all(&mut **tx)
+    .await?;
+    let reason = format!("receiver reversed report {desk}:{submission_id}");
+    let mut reversed = 0usize;
+    for (event_id, member_id, points) in rows {
+        let reversal_points = -points;
+        let key = format!("reversal:{event_id}");
+        let inserted = sqlx::query(
+            "INSERT INTO internal_score_events
+                (event_id, source, member_id, subject, points, ratio_snapshot,
+                 reversal_of, idempotency_key, created_at)
+             VALUES (gen_random_uuid()::text, 'reversal', $1, $2, $3, NULL, $4, $5, $6)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&member_id)
+        .bind(&reason)
+        .bind(reversal_points)
+        .bind(&event_id)
+        .bind(&key)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+        if inserted.rows_affected() == 1 {
+            reversed += 1;
+            continue;
+        }
+        // ON CONFLICT DO NOTHING is only acceptable when the original event
+        // already has a matching reversal (idempotent replay).
+        let existing: Option<(String, f64)> = sqlx::query_as(
+            "SELECT member_id, points FROM internal_score_events WHERE reversal_of=$1",
+        )
+        .bind(&event_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let matches = existing.is_some_and(|(stored_member, stored_points)| {
+            stored_member == member_id && stored_points == reversal_points
+        });
+        if !matches {
+            return Err(DataError::Conflict(
+                "score ledger reversal conflict for reversed report batch".into(),
+            ));
+        }
+    }
+    Ok(reversed)
+}
+
 /// Apply one distributions verdict: `posted` appends one `problem_pass`
 /// event per known award UID under the shared settle key
 /// (`{submission_id}:settle:{member_id}`, idempotent against the manual
-/// confirm path) and drains the staged pass; `no_credit` drains with zero
-/// events; `pending` changes nothing. Requires both the report switch and the
-/// ledger switch: with the ledger off the whole apply is a no-op
-/// ([`ApplyOutcome::NotApplied`]), so a batch is never resolved without its
-/// awards being recorded.
+/// confirm path) and drains the staged pass; `reversed` appends one reversal
+/// per booked settlement event of the batch and drains it (a later corrected
+/// `posted` settles under a new settle-key generation); `no_credit` drains
+/// with zero events; `pending` changes nothing. Requires both the report
+/// switch and the ledger switch: with the ledger off the whole apply is a
+/// no-op ([`ApplyOutcome::NotApplied`]), so a batch is never resolved without
+/// its awards being recorded.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_report_result(
     pool: &crate::PgPoolHandle,
@@ -475,6 +656,56 @@ pub async fn apply_report_result(
     let subject = format!("{desk}:{submission_id}");
     let settle_key = |member: &str| format!("{desk}:{submission_id}:settle:{member}");
     let mut awarded_points = 0f64;
+    if matches!(outcome, ReportOutcome::Reversed) {
+        if already_confirmed && matches!(previously_verdict.as_deref(), Some("no_credit")) {
+            return Err(DataError::Conflict(
+                "a no_credit batch cannot be replayed as reversed".into(),
+            ));
+        }
+        let reversed = reverse_report_batch(
+            &mut tx,
+            &subject,
+            desk,
+            submission_id,
+            &frozen_members,
+            now,
+        )
+        .await?;
+        if already_confirmed && previously_verdict.as_deref() == Some("reversed") && reversed == 0 {
+            // Idempotent replay: the batch was already reversed and the
+            // ledger holds exactly one reversal per settled event.
+            tx.commit().await?;
+            return Ok(ApplyOutcome::Applied);
+        }
+        doc.items[index].confirmed = true;
+        doc.items[index].confirmed_verdict = Some("reversed".to_owned());
+        if !already_confirmed {
+            doc.items[index].confirmed_points = 0.;
+            doc.items[index].confirmed_awards = Some(Vec::new());
+        }
+        // For an already-settled batch, keep the last posted settlement's
+        // amount and per-UID awards in staging as history; the ledger rows
+        // and their reversals are authoritative for the net balance (zero
+        // after a full reversal). A later corrected `posted` verdict replaces
+        // these fields with the corrected settlement.
+        let payload = serde_json::to_string(&doc)
+            .map_err(|_| DataError::Decode("invalid problem-pass staging".into()))?;
+        let updated = sqlx::query(
+            "UPDATE runtime_settings SET value=$2, version=version+1 WHERE name=$1 AND version=$3",
+        )
+        .bind(crate::problem_pass::STAGING_KEY)
+        .bind(&payload)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(DataError::Conflict(
+                "problem-pass staging write conflict".into(),
+            ));
+        }
+        tx.commit().await?;
+        return Ok(ApplyOutcome::Applied);
+    }
     if let ReportOutcome::Posted { awards } = outcome {
         let mut seen = std::collections::BTreeSet::new();
         for (uid, units) in awards {
@@ -483,7 +714,9 @@ pub async fn apply_report_result(
             }
             awarded_points += *units as f64;
         }
-        if already_confirmed {
+        let resettle_after_reversal =
+            already_confirmed && matches!(previously_verdict.as_deref(), Some("reversed"));
+        if already_confirmed && !resettle_after_reversal {
             if matches!(previously_verdict.as_deref(), Some("no_credit")) {
                 return Err(DataError::Conflict(
                     "a no_credit batch cannot be replayed as posted".into(),
@@ -551,69 +784,63 @@ pub async fn apply_report_result(
             tx.commit().await?;
             return Ok(ApplyOutcome::Applied);
         }
-        // First settlement: validate the complete UID set against the frozen
-        // members that are currently bound to a GitHub UID.
+        if resettle_after_reversal {
+            // Defensive: a batch recorded as reversed must have a zero net
+            // ledger baseline before the corrected settlement is booked
+            // (also repairs a legacy row where only the staging flag moved).
+            reverse_report_batch(
+                &mut tx,
+                &subject,
+                desk,
+                submission_id,
+                &frozen_members,
+                now,
+            )
+            .await?;
+        }
+        // Validate the complete UID set against the frozen members that are
+        // currently bound to a GitHub UID. First settlement uses the frozen
+        // expectation; a corrected posted after `reversed` keeps the UID set
+        // of the reversed posted receipt when it is recorded.
+        let required_uids: std::collections::BTreeSet<u64> = if resettle_after_reversal {
+            match &previously_awards {
+                Some(stored) if !stored.is_empty() => {
+                    stored.iter().map(|(uid, _)| *uid).collect()
+                }
+                _ => expected.keys().copied().collect(),
+            }
+        } else {
+            expected.keys().copied().collect()
+        };
         for (uid, _) in awards {
-            if !expected.contains_key(uid) {
+            if !required_uids.contains(uid) {
                 return Err(DataError::Query(
                     "distribution response names a UID that was not requested".into(),
                 ));
             }
         }
-        if seen.len() != expected.len() {
+        if seen.len() != required_uids.len() {
             return Err(DataError::Query(
                 "distribution response omits a requested member UID".into(),
             ));
         }
         for (uid, units) in awards {
             let Some(member_id) = expected.get(uid) else {
-                continue;
+                return Err(DataError::Query(
+                    "distribution response names a UID that was not requested".into(),
+                ));
             };
             let points = *units as f64;
             if !points.is_finite() || points < 0. {
                 return Err(DataError::Query("invalid report award".into()));
             }
-            let key = settle_key(member_id);
-            let inserted = sqlx::query(
-                "INSERT INTO internal_score_events
-                    (event_id, source, member_id, subject, points, ratio_snapshot,
-                     reversal_of, idempotency_key, created_at)
-                 VALUES (gen_random_uuid()::text, 'problem_pass', $1, $2, $3, NULL, NULL, $4, $5)
-                 ON CONFLICT (idempotency_key) DO NOTHING",
-            )
-            .bind(member_id)
-            .bind(&subject)
-            .bind(points)
-            .bind(&key)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            if inserted.rows_affected() == 1 {
-                continue;
-            }
-            let stored: Option<(String, String, String, f64, Option<f64>)> = sqlx::query_as(
-                "SELECT source, member_id, subject, points, ratio_snapshot
-                 FROM internal_score_events WHERE idempotency_key=$1",
-            )
-            .bind(&key)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some((source, stored_member, stored_subject, stored_points, stored_ratio)) = stored
-            else {
-                return Err(DataError::Conflict(
-                    "score ledger settle key could not be verified".into(),
-                ));
+            let base_key = settle_key(member_id);
+            let key = if resettle_after_reversal {
+                next_settle_key(&mut tx, &base_key).await?
+            } else {
+                base_key
             };
-            let identical = source == "problem_pass"
-                && stored_member == *member_id
-                && stored_subject == subject
-                && stored_points == points
-                && stored_ratio.is_none();
-            if !identical {
-                return Err(DataError::Conflict(
-                    "score ledger idempotency conflict on report settle key".into(),
-                ));
-            }
+            append_settle_event(&mut tx, &key, member_id, &subject, points, now).await?;
         }
     } else if matches!(outcome, ReportOutcome::NoCredit) && already_confirmed {
         if matches!(previously_verdict.as_deref(), Some("posted")) {
