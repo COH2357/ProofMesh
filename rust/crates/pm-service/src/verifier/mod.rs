@@ -19,6 +19,7 @@ use crate::verifier::{
         effective_worker_kinds, eligible_memory_tiers, validate_capabilities, validate_capacity,
         validate_claim_filters, validate_cooldown_params, validate_lease_ttl,
         validate_worker_identity, validate_worker_version, worker_update_available,
+        MAX_WORKER_CONCURRENCY,
     },
 };
 use pm_data::{
@@ -400,7 +401,7 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
                     now,
                     self.policy.worker_stale_seconds,
                 ))
-            || worker.active_jobs >= worker.max_concurrency
+            || worker.active_jobs >= worker.max_concurrency.min(MAX_WORKER_CONCURRENCY)
         {
             return Ok(None);
         }
@@ -761,7 +762,7 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
             "CERTIFICATE",
             now,
             self.policy.worker_stale_seconds,
-        ) || worker.active_jobs >= worker.max_concurrency
+        ) || worker.active_jobs >= worker.max_concurrency.min(MAX_WORKER_CONCURRENCY)
         {
             return Ok(None);
         }
@@ -965,7 +966,7 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
         }
 
         if !is_worker_dispatch_healthy(&worker, "L1", now, self.policy.worker_stale_seconds)
-            || worker.active_jobs >= worker.max_concurrency
+            || worker.active_jobs >= worker.max_concurrency.min(MAX_WORKER_CONCURRENCY)
         {
             return Ok(None);
         }

@@ -1969,7 +1969,7 @@ async fn heartbeat_preserves_server_active_jobs_and_caps_worker_concurrency() {
     slots.max_concurrency = 2;
     svc.record_heartbeat(&caller, &slots, now).await.unwrap();
     repo.seed_queue(|queue| {
-        for index in 0..2 {
+        for index in 0..3 {
             queue.verification_jobs.push(MockVerificationJob {
                 job_id: format!("cap-{index}"),
                 priority: 10 - index,

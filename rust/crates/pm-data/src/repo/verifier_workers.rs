@@ -958,7 +958,18 @@ INSERT INTO verifier_workers(
 ON CONFLICT(worker_id) DO UPDATE SET
     trusted = EXCLUDED.trusted,
     backend = EXCLUDED.backend,
-    max_concurrency = EXCLUDED.max_concurrency,
+    max_concurrency = LEAST(EXCLUDED.max_concurrency, 1024),
+    -- Upgrade reconciliation: older releases trusted the heartbeat payload for
+    -- active_jobs, so a stale row can block claims forever with no real lease
+    -- left to decrement it. Rebuild from the three queues' CLAIMED rows; the
+    -- release triggers keep this count exact afterwards.
+    active_jobs =
+        (SELECT count(*)::int FROM verification_jobs j
+         WHERE j.worker_id = EXCLUDED.worker_id AND j.status = 'CLAIMED')
+      + (SELECT count(*)::int FROM module_build_jobs b
+         WHERE b.worker_id = EXCLUDED.worker_id AND b.status = 'CLAIMED')
+      + (SELECT count(*)::int FROM certificate_jobs c
+         WHERE c.worker_id = EXCLUDED.worker_id AND c.status = 'CLAIMED'),
     capabilities = EXCLUDED.capabilities,
     worker_version = EXCLUDED.worker_version,
     memory_tier = EXCLUDED.memory_tier,
