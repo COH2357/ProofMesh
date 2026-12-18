@@ -288,10 +288,7 @@ impl VerifierQueueRepository for PgRepositories {
             return Ok(None);
         }
         let (effective_baseline, effective_tier) = match &grant {
-            Some(grant) => (
-                Some(grant.baseline_id.clone()),
-                Some(grant.tier.clone()),
-            ),
+            Some(grant) => (Some(grant.baseline_id.clone()), Some(grant.tier.clone())),
             None => (
                 req.worker_baseline_id.clone(),
                 req.worker_admission_tier.clone(),

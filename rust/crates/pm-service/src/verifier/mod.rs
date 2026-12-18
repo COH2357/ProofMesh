@@ -440,11 +440,7 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
         // retried with the same key and must return the job it already leased, even when
         // dispatch health or the slot cap would reject a new claim. It must still be
         // within the caller's current trust and admission scope.
-        if input
-            .claim_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-        {
+        if input.claim_id.as_deref().is_some_and(|id| !id.is_empty()) {
             if let Some(job) = self
                 .repo
                 .find_claimed_verification_job(&req)
@@ -457,9 +453,7 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
                     .await
                     .map_err(DataError::into_domain)?
                     .ok_or_else(|| {
-                        DomainError::Conflict(
-                            "stale or mismatched verification job lease".into(),
-                        )
+                        DomainError::Conflict("stale or mismatched verification job lease".into())
                     })?;
                 let input_token = input
                     .admission_token_hash
