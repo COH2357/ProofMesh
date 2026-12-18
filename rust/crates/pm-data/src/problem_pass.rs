@@ -476,7 +476,7 @@ pub async fn confirm_problem_pass(
     total_points: f64,
     now: f64,
 ) -> Result<usize, DataError> {
-    if desk.is_empty() {
+    if desk.is_empty() || desk.contains(':') {
         return Err(DataError::Query("invalid batch desk".into()));
     }
     if !total_points.is_finite() || total_points < 0. {

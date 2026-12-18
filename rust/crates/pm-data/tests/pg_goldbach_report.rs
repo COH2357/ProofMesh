@@ -916,3 +916,230 @@ async fn postgres_report_applies_frozen_uid_mapping_after_roster_drift() {
     assert_eq!(total_balance(&pool, "m-1").await, 0.);
     assert_eq!(total_balance(&pool, "m-2").await, 0.);
 }
+
+#[tokio::test]
+async fn postgres_report_reverses_legacy_posted_batch_after_member_unbind() {
+    let Some(dsn) = test_dsn() else {
+        return;
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let schema = format!(
+        "pm_report_legacy_{}_{}",
+        std::process::id(),
+        nanos % 1_000_000_000
+    );
+    let admin = PgPoolHandle::connect(&PgPoolConfig::new(&dsn))
+        .await
+        .unwrap();
+    pm_data::ensure_migration_schema(&admin, &schema)
+        .await
+        .unwrap();
+    let pool = PgPoolHandle::connect(&PgPoolConfig {
+        max_connections: 8,
+        acquire_timeout: Duration::from_secs(5),
+        statement_timeout: Some(Duration::from_secs(10)),
+        ..PgPoolConfig::new(&dsn).with_schema(&schema)
+    })
+    .await
+    .expect("connect test schema");
+    pm_data::apply_schema_migrations(
+        &pool,
+        &pm_data::load_schema_bundle().unwrap(),
+        1_700_000_000.,
+    )
+    .await
+    .unwrap();
+
+    let now = 1_765_756_800.;
+    set_switch(&pool, "internal_score_ledger", true).await;
+    set_switch(&pool, "goldbach_report_enabled", true).await;
+    let frozen_body = serde_json::json!({
+        "contract_version": 1,
+        "desk": "D4",
+        "gap": "G",
+        "submission_id": "S10",
+        "run_id": 1,
+        "version": 1,
+        "total": 30,
+        "members": [{"uid": 101, "login": "old", "weight": 100}]
+    })
+    .to_string();
+    let staging_items = vec![serde_json::json!({
+        "receipt_key": "S10",
+        "task_id": "L-S10",
+        "desk": "D4",
+        "ratio_vector": {"m-old": 1.0},
+        "captured_at": 1,
+        "confirmed": true,
+        "confirmed_points": 30.0,
+        "confirmed_verdict": "posted",
+        "confirmed_awards": [[101, 30.0]],
+        "frozen_request_body": frozen_body,
+    })];
+    sqlx::query("INSERT INTO runtime_settings(name, value, version) VALUES($1, $2, 1)")
+        .bind("problem_pass_staging")
+        .bind(
+            serde_json::json!({"schema_version": 1, "captured_at": 1, "items": staging_items})
+                .to_string(),
+        )
+        .execute(pool.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO internal_score_events(event_id, source, member_id, subject, points,
+                ratio_snapshot, reversal_of, idempotency_key, created_at)
+         VALUES ('legacy-s10', 'problem_pass', 'm-old', 'D4:S10', 30, NULL, NULL,
+                 'D4:S10:settle:m-old', $1)",
+    )
+    .bind(now)
+    .execute(pool.pool())
+    .await
+    .unwrap();
+
+    // The member is no longer in the live roster and this legacy batch predates
+    // frozen_uid_members. Reversal still finds the booked ledger row directly.
+    let empty_roster: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    let outcome = apply_report_result(
+        &pool,
+        "D4",
+        "S10",
+        &ReportOutcome::Reversed,
+        &empty_roster,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-old").await, 0.);
+    assert_eq!(reversal_count_for_subject(&pool, "D4:S10").await, 1);
+    let (confirmed, points, verdict, _) = item_details(&pool, "S10").await;
+    assert!(confirmed);
+    assert_eq!(points, 30.);
+    assert_eq!(verdict.as_deref(), Some("reversed"));
+}
+
+#[tokio::test]
+async fn postgres_report_rejects_colon_in_batch_desk() {
+    let Some(dsn) = test_dsn() else {
+        return;
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let schema = format!(
+        "pm_report_colon_{}_{}",
+        std::process::id(),
+        nanos % 1_000_000_000
+    );
+    let admin = PgPoolHandle::connect(&PgPoolConfig::new(&dsn))
+        .await
+        .unwrap();
+    pm_data::ensure_migration_schema(&admin, &schema)
+        .await
+        .unwrap();
+    let pool = PgPoolHandle::connect(&PgPoolConfig {
+        max_connections: 8,
+        acquire_timeout: Duration::from_secs(5),
+        statement_timeout: Some(Duration::from_secs(10)),
+        ..PgPoolConfig::new(&dsn).with_schema(&schema)
+    })
+    .await
+    .expect("connect test schema");
+    pm_data::apply_schema_migrations(
+        &pool,
+        &pm_data::load_schema_bundle().unwrap(),
+        1_700_000_000.,
+    )
+    .await
+    .unwrap();
+
+    let now = 1_765_756_800.;
+    let roster: BTreeMap<String, (u64, String)> = [("m-1".to_string(), (101, "one".to_string()))]
+        .into_iter()
+        .collect();
+    set_switch(&pool, "internal_score_ledger", true).await;
+    set_switch(&pool, "goldbach_report_enabled", true).await;
+    let staging_items = vec![
+        serde_json::json!({
+            "receipt_key": "S",
+            "task_id": "L-invalid",
+            "desk": "D:X",
+            "ratio_vector": {"m-1": 1.0},
+            "captured_at": 1,
+            "confirmed": false,
+            "confirmed_points": 0,
+        }),
+        serde_json::json!({
+            "receipt_key": "X:S",
+            "task_id": "L-valid",
+            "desk": "D",
+            "ratio_vector": {"m-1": 1.0},
+            "captured_at": 1,
+            "confirmed": false,
+            "confirmed_points": 0,
+        }),
+    ];
+    sqlx::query("INSERT INTO runtime_settings(name, value, version) VALUES($1, $2, 1)")
+        .bind("problem_pass_staging")
+        .bind(
+            serde_json::json!({"schema_version": 1, "captured_at": 1, "items": staging_items})
+                .to_string(),
+        )
+        .execute(pool.pool())
+        .await
+        .unwrap();
+
+    let repo = PgRepositories::new(pool.clone());
+    let manual = pm_data::problem_pass::confirm_problem_pass(&repo, "D:X", "S", 10., now)
+        .await
+        .expect_err("colon in manual batch desk must be rejected");
+    assert!(matches!(manual, pm_data::DataError::Query(_)));
+    let report = apply_report_result(
+        &pool,
+        "D:X",
+        "S",
+        &ReportOutcome::Posted {
+            awards: vec![(101, 10)],
+        },
+        &roster,
+        now,
+    )
+    .await
+    .expect_err("colon in report desk must be rejected");
+    assert!(matches!(report, pm_data::DataError::Query(_)));
+    assert_eq!(problem_pass_count(&pool).await, 0);
+
+    // A colon inside submission_id remains valid under a colon-free desk, and
+    // its settle key is unambiguous because the desk cannot absorb a prefix.
+    let outcome = apply_report_result(
+        &pool,
+        "D",
+        "X:S",
+        &ReportOutcome::Posted {
+            awards: vec![(101, 10)],
+        },
+        &roster,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-1").await, 10.);
+    let key: String = sqlx::query_scalar(
+        "SELECT idempotency_key FROM internal_score_events
+         WHERE source='problem_pass' AND subject='D:X:S'",
+    )
+    .fetch_one(pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(key, "D:X:S:settle:m-1");
+    let outcome = apply_report_result(&pool, "D", "X:S", &ReportOutcome::Reversed, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-1").await, 0.);
+}

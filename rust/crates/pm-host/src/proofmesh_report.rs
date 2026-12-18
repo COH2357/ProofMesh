@@ -201,6 +201,7 @@ fn uid_members_for_body(body: &str, roster: &Roster) -> Option<Vec<(u64, String)
 /// document so ledger-applied confirmed state is never clobbered (T2).
 async fn persist_item_state(
     pool: &PgPoolHandle,
+    desk: Option<&str>,
     receipt_key: &str,
     reported: bool,
     attempts: u32,
@@ -214,7 +215,7 @@ async fn persist_item_state(
             .doc
             .items
             .iter_mut()
-            .find(|item| item.receipt_key == receipt_key)
+            .find(|item| item.receipt_key == receipt_key && item.desk.as_deref() == desk)
         else {
             return Ok(false);
         };
@@ -350,6 +351,7 @@ async fn report_tick_inner(
                     if original.frozen_request_body.is_none() {
                         let _ = persist_item_state(
                             pool,
+                            Some(&identity.desk),
                             &original.receipt_key,
                             reported,
                             attempts,
@@ -494,6 +496,7 @@ async fn report_tick_inner(
         if changed {
             match persist_item_state(
                 pool,
+                original.desk.as_deref(),
                 &original.receipt_key,
                 reported,
                 attempts,
