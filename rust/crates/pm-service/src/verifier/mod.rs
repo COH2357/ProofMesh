@@ -392,34 +392,6 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
             ));
         }
 
-        // `claim_id` is the worker's idempotency key: a claim whose response was lost is
-        // retried with the same key and must return the job it already leased, even when
-        // dispatch health or the slot cap would reject a new claim.
-        if let Some(claim_id) = input.claim_id.as_deref().filter(|id| !id.is_empty()) {
-            if let Some(job) = self
-                .repo
-                .find_claimed_verification_job(&worker.worker_id, claim_id, now)
-                .await
-                .map_err(DataError::into_domain)?
-            {
-                return Ok(Some(job));
-            }
-        }
-
-        // Respect dispatch health (cooldowns, memory pressure, self-check, staleness) and slot cap.
-        if !is_worker_dispatch_healthy(&worker, "L1", now, self.policy.worker_stale_seconds)
-            || (participant_shared_drafts
-                && !is_worker_dispatch_healthy(
-                    &worker,
-                    "L1_MATHLIB",
-                    now,
-                    self.policy.worker_stale_seconds,
-                ))
-            || worker.active_jobs >= worker.max_concurrency
-        {
-            return Ok(None);
-        }
-
         let allowed_kinds = effective_worker_kinds(
             &worker.backend,
             &worker.worker_version,
@@ -436,9 +408,6 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
                 .cloned()
                 .collect()
         };
-        if kinds.is_empty() {
-            return Ok(None);
-        }
 
         let worker_tier = MemoryTier::parse(&worker.memory_tier).unwrap_or(MemoryTier::Tier8g);
         let memory_tiers = eligible_memory_tiers(worker_tier);
@@ -466,6 +435,69 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
             lease_ttl_seconds: ttl,
             now,
         };
+
+        // `claim_id` is the worker's idempotency key: a claim whose response was lost is
+        // retried with the same key and must return the job it already leased, even when
+        // dispatch health or the slot cap would reject a new claim. It must still be
+        // within the caller's current trust and admission scope.
+        if input
+            .claim_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        {
+            if let Some(job) = self
+                .repo
+                .find_claimed_verification_job(&req)
+                .await
+                .map_err(DataError::into_domain)?
+            {
+                let context = self
+                    .repo
+                    .get_verification_job_context(&job.job_id)
+                    .await
+                    .map_err(DataError::into_domain)?
+                    .ok_or_else(|| {
+                        DomainError::Conflict(
+                            "stale or mismatched verification job lease".into(),
+                        )
+                    })?;
+                let input_token = input
+                    .admission_token_hash
+                    .as_deref()
+                    .filter(|token| !token.is_empty());
+                let stored_token = context
+                    .worker_admission
+                    .as_deref()
+                    .filter(|token| !token.is_empty());
+                if input_token != stored_token {
+                    return Err(DomainError::Forbidden(
+                        "verification admission does not match the claimed job".into(),
+                    ));
+                }
+                self.validate_verification_lease_scope(caller, &worker, &context, now)
+                    .await?;
+                return Ok(Some(job));
+            }
+        }
+
+        if req.kinds.is_empty() {
+            return Ok(None);
+        }
+
+        // Respect dispatch health (cooldowns, memory pressure, self-check, staleness) and slot cap.
+        if !is_worker_dispatch_healthy(&worker, "L1", now, self.policy.worker_stale_seconds)
+            || (participant_shared_drafts
+                && !is_worker_dispatch_healthy(
+                    &worker,
+                    "L1_MATHLIB",
+                    now,
+                    self.policy.worker_stale_seconds,
+                ))
+            || worker.active_jobs >= worker.max_concurrency
+        {
+            return Ok(None);
+        }
+
         let claimed = self
             .repo
             .claim_verification_job(&req)

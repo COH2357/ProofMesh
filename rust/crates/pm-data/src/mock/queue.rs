@@ -513,18 +513,19 @@ impl VerifierQueueRepository for MockQueueRepo {
 
     async fn find_claimed_verification_job(
         &self,
-        worker_id: &str,
-        claim_id: &str,
-        now: f64,
+        req: &ClaimVerificationJobRequest,
     ) -> Result<Option<ClaimedVerificationJob>, DataError> {
+        let Some(claim_id) = req.claim_id.as_deref().filter(|id| !id.is_empty()) else {
+            return Ok(None);
+        };
         self.with_state(|s| {
             Ok(s.verification_jobs
                 .iter()
                 .find(|job| {
                     job.status == "CLAIMED"
-                        && job.worker_id.as_deref() == Some(worker_id)
+                        && job.worker_id.as_deref() == Some(req.worker_id.as_str())
                         && job.claim_id.as_deref() == Some(claim_id)
-                        && job.lease_expires_at.is_some_and(|exp| exp > now)
+                        && job.lease_expires_at.is_some_and(|exp| exp > req.now)
                 })
                 .map(claimed_from_mock))
         })

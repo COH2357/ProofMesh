@@ -704,13 +704,9 @@ impl VerifierQueueRepository for MockVerifierRepo {
 
     async fn find_claimed_verification_job(
         &self,
-        worker_id: &str,
-        claim_id: &str,
-        now: f64,
+        req: &ClaimVerificationJobRequest,
     ) -> Result<Option<ClaimedVerificationJob>, DataError> {
-        self.queue
-            .find_claimed_verification_job(worker_id, claim_id, now)
-            .await
+        self.queue.find_claimed_verification_job(req).await
     }
 
     async fn heartbeat_verification_job(
