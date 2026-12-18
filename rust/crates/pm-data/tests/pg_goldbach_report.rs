@@ -647,7 +647,6 @@ async fn postgres_report_reversed_reverses_ledger_and_allows_correction() {
     assert_eq!(problem_pass_count_for_subject(&pool, "D2:S7").await, 0);
 }
 
-
 #[tokio::test]
 async fn postgres_report_reversal_does_not_touch_manual_batch_with_same_subject() {
     let Some(dsn) = test_dsn() else {
@@ -685,10 +684,9 @@ async fn postgres_report_reversal_does_not_touch_manual_batch_with_same_subject(
     .unwrap();
 
     let now = 1_765_756_800.;
-    let roster: BTreeMap<String, (u64, String)> =
-        [("m-1".to_string(), (101, "one".to_string()))]
-            .into_iter()
-            .collect();
+    let roster: BTreeMap<String, (u64, String)> = [("m-1".to_string(), (101, "one".to_string()))]
+        .into_iter()
+        .collect();
     set_switch(&pool, "internal_score_ledger", true).await;
     set_switch(&pool, "goldbach_report_enabled", true).await;
     let staging_items = vec![

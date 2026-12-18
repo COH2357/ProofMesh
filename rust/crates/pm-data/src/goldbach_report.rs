@@ -714,10 +714,7 @@ pub async fn apply_report_result(
         }
         let reversed =
             reverse_report_batch(&mut tx, desk, submission_id, &report_members, now).await?;
-        if already_confirmed
-            && previously_verdict.as_deref() == Some("reversed")
-            && reversed == 0
-        {
+        if already_confirmed && previously_verdict.as_deref() == Some("reversed") && reversed == 0 {
             // Idempotent replay: the batch was already reversed and the
             // ledger holds exactly one reversal per settled event.
             tx.commit().await?;
