@@ -13,6 +13,309 @@ pub const JOB_CLASSES: &[&str] = &["SHORT", "LONG"];
 /// `capabilities` object, even before the outer heartbeat fields are added.
 pub const MAX_CAPABILITIES_BYTES: usize = 8 * 1024 * 1024;
 
+/// Worker inventory metadata (`toolchain`, `mathlib_rev`) is bounded text on
+/// the wire; the Python and Rust Workers both reject anything beyond 256
+/// characters. Keep the same ceiling here so a capability string can never
+/// dominate persistence or the self-check challenge.
+const MAX_METADATA_TEXT_CHARS: usize = 256;
+const MAX_IDENTIFIER_BYTES: usize = 128;
+const MAX_BUILD_VERSION_CHARS: usize = 64;
+const MAX_ENUM_ITEMS: usize = 16;
+const MAX_OVERLAY_PROFILE_BYTES: usize = 256;
+const MAX_CACHED_OVERLAYS: usize = 256;
+const MAX_CACHED_OVERLAY_NAME_BYTES: usize = 256;
+const MAX_MODULE_NAME_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INVENTORY_ITEMS: usize =
+    16_384 * pm_domain::MAX_INVENTORY_PARTS as usize;
+
+const BOOLEAN_CAPABILITY_FIELDS: [&str; 10] = [
+    "build",
+    "certificate_overlays",
+    "mathlib_available",
+    "mock_static_imports",
+    "only_own",
+    "participant_shared_drafts",
+    "reserve_short_slot",
+    "self_update",
+    "selfcheck_certificate",
+    "selfcheck_l2_mathlib_available",
+];
+
+const MEMORY_PRESSURE_FIELDS: [&str; 6] = [
+    "available_bytes",
+    "total_bytes",
+    "cgroup_remaining_bytes",
+    "cgroup_oom_kill",
+    "paused",
+    "recovery_samples",
+];
+
+const OVERLAY_PROFILE_KINDS: [&str; 3] = ["L1", "AXIOMS", "L2"];
+
+fn lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_metadata_text(value: &str, max_chars: usize) -> bool {
+    value.chars().count() <= max_chars && !value.chars().any(char::is_control)
+}
+
+fn valid_identifier(value: &str, max_bytes: usize) -> bool {
+    value.len() <= max_bytes
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+fn valid_environment_id(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .is_some_and(|digest| lower_hex(digest, 64))
+}
+
+fn valid_module_name(name: &str) -> bool {
+    name.len() <= MAX_MODULE_NAME_BYTES
+        && name.split('.').all(|part| {
+            let mut bytes = part.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+fn valid_build_reference(text: &str, max_name_bytes: usize) -> bool {
+    text.split_once('@').is_some_and(|(name, digest)| {
+        lower_hex(digest, 64) && valid_module_name(name) && name.len() <= max_name_bytes
+    })
+}
+
+fn validate_memory_pressure(obj: &Map<String, Value>) -> Result<bool, DomainError> {
+    let invalid = || DomainError::BadRequest("invalid verifier memory pressure".into());
+    let Some(value) = obj.get("memory_pressure") else {
+        return Ok(false);
+    };
+    if value.is_null() {
+        return Ok(false);
+    }
+    let Some(pressure) = value.as_object() else {
+        return Err(invalid());
+    };
+    if pressure
+        .keys()
+        .any(|key| !MEMORY_PRESSURE_FIELDS.contains(&key.as_str()))
+    {
+        return Err(invalid());
+    }
+    let Some(Value::Bool(paused)) = pressure.get("paused") else {
+        return Err(invalid());
+    };
+    for field in [
+        "available_bytes",
+        "total_bytes",
+        "cgroup_remaining_bytes",
+        "cgroup_oom_kill",
+    ] {
+        if let Some(value) = pressure.get(field) {
+            if !value.is_null() && value.as_u64().is_none() {
+                return Err(invalid());
+            }
+        }
+    }
+    if pressure
+        .get("recovery_samples")
+        .is_some_and(|value| value.as_u64().is_none())
+    {
+        return Err(invalid());
+    }
+    Ok(*paused)
+}
+
+fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainError> {
+    for &field in &BOOLEAN_CAPABILITY_FIELDS {
+        if let Some(value) = obj.get(field) {
+            if !(value.is_null() || value.is_boolean()) {
+                return Err(DomainError::BadRequest(format!(
+                    "invalid verifier {field}"
+                )));
+            }
+        }
+    }
+    if let Some(value) = obj.get("image_tier") {
+        if !value.is_null() && !matches!(value.as_str(), Some("basic" | "heavy")) {
+            return Err(DomainError::BadRequest(
+                "invalid verifier image_tier".into(),
+            ));
+        }
+    }
+    for field in [
+        "toolchain",
+        "mathlib_rev",
+        "selfcheck_l2_toolchain",
+        "selfcheck_l2_mathlib_rev",
+    ] {
+        if let Some(value) = obj.get(field) {
+            if !value.is_null()
+                && !value
+                    .as_str()
+                    .is_some_and(|text| valid_metadata_text(text, MAX_METADATA_TEXT_CHARS))
+            {
+                return Err(DomainError::BadRequest(format!(
+                    "invalid verifier {field}"
+                )));
+            }
+        }
+    }
+    if let Some(value) = obj.get("local_environment_id") {
+        if !value.is_null()
+            && !value
+                .as_str()
+                .is_some_and(valid_environment_id)
+        {
+            return Err(DomainError::BadRequest(
+                "invalid verifier local_environment_id".into(),
+            ));
+        }
+    }
+    for field in ["modules_baseline_id", "l2_modules_baseline_id"] {
+        if let Some(value) = obj.get(field) {
+            if !value.is_null()
+                && !value
+                    .as_str()
+                    .is_some_and(|text| valid_identifier(text, MAX_IDENTIFIER_BYTES))
+            {
+                return Err(DomainError::BadRequest(format!(
+                    "invalid verifier {field}"
+                )));
+            }
+        }
+    }
+    if let Some(value) = obj.get("worker_build_version") {
+        if !value.is_null()
+            && !value
+                .as_str()
+                .is_some_and(|text| valid_metadata_text(text, MAX_BUILD_VERSION_CHARS))
+        {
+            return Err(DomainError::BadRequest(
+                "invalid verifier worker_build_version".into(),
+            ));
+        }
+    }
+    if let Some(value) = obj.get("selfcheck_instance") {
+        if !value.is_null()
+            && !value
+                .as_str()
+                .is_some_and(|id| lower_hex(id, 32))
+        {
+            return Err(DomainError::BadRequest(
+                "invalid verifier self-check instance".into(),
+            ));
+        }
+    }
+    if let Some(value) = obj.get("selfcheck_running") {
+        if !value.is_null() && !value.as_str().is_some_and(|id| lower_hex(id, 32)) {
+            return Err(DomainError::BadRequest(
+                "invalid verifier self-check running".into(),
+            ));
+        }
+    }
+    if let Some(value) = obj.get("overlay_profiles") {
+        if !value.is_null() {
+            let Some(profiles) = value.as_object() else {
+                return Err(DomainError::BadRequest(
+                    "invalid verifier overlay_profiles".into(),
+                ));
+            };
+            if profiles.len() > OVERLAY_PROFILE_KINDS.len()
+                || profiles
+                    .keys()
+                    .any(|kind| !OVERLAY_PROFILE_KINDS.contains(&kind.as_str()))
+            {
+                return Err(DomainError::BadRequest(
+                    "invalid verifier overlay_profiles".into(),
+                ));
+            }
+            for profile in profiles.values() {
+                if !profile.as_str().is_some_and(|text| {
+                    text.len() <= MAX_OVERLAY_PROFILE_BYTES
+                        && !text.chars().any(char::is_control)
+                }) {
+                    return Err(DomainError::BadRequest(
+                        "invalid verifier overlay_profiles".into(),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(value) = obj.get("cached_overlays") {
+        if !value.is_null() {
+            let Some(entries) = value
+                .as_array()
+                .filter(|entries| entries.len() <= MAX_CACHED_OVERLAYS)
+            else {
+                return Err(DomainError::BadRequest(
+                    "invalid verifier cached_overlays".into(),
+                ));
+            };
+            if entries.iter().any(|entry| {
+                !entry.as_str().is_some_and(|text| {
+                    valid_build_reference(text, MAX_CACHED_OVERLAY_NAME_BYTES)
+                })
+            }) {
+                return Err(DomainError::BadRequest(
+                    "invalid verifier cached_overlays".into(),
+                ));
+            }
+        }
+    }
+    if let Some(value) = obj.get("inventory_batch") {
+        if !value.is_null() {
+            let batch = InventoryBatch::deserialize(value).map_err(|_| {
+                DomainError::BadRequest("invalid verifier inventory batch".into())
+            })?;
+            if !batch.is_valid() {
+                return Err(DomainError::BadRequest(
+                    "invalid verifier inventory batch".into(),
+                ));
+            }
+        }
+    }
+    if let Some(value) = obj.get("inventory_digest") {
+        if !value.is_null() && !value.as_str().is_some_and(valid_environment_id) {
+            return Err(DomainError::BadRequest(
+                "invalid verifier inventory digest".into(),
+            ));
+        }
+    }
+    for field in pm_domain::INVENTORY_FIELDS {
+        let Some(value) = obj.get(field) else {
+            continue;
+        };
+        let invalid = || DomainError::BadRequest(format!("invalid verifier {field}"));
+        let entries = value
+            .as_array()
+            .filter(|entries| entries.len() <= MAX_INVENTORY_ITEMS)
+            .ok_or_else(invalid)?;
+        let builds = field.ends_with("_builds");
+        for entry in entries {
+            let text = entry.as_str().ok_or_else(invalid)?;
+            if builds {
+                if !valid_build_reference(text, MAX_MODULE_NAME_BYTES) {
+                    return Err(invalid());
+                }
+            } else if !valid_module_name(text) {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Top-level capability fields understood by this Host. Unknown fields are
 /// dropped before persistence instead of being copied into the worker row.
 const CAPABILITY_FIELDS: &[&str] = &[
@@ -272,7 +575,7 @@ pub fn validate_capabilities(raw_json: &str) -> Result<ValidatedCapabilities, Do
 
     let declared_kinds = match obj.get("kinds") {
         None | Some(Value::Null) => None,
-        Some(Value::Array(items)) => {
+        Some(Value::Array(items)) if items.len() <= MAX_ENUM_ITEMS => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 let Some(s) = item.as_str() else {
@@ -297,7 +600,7 @@ pub fn validate_capabilities(raw_json: &str) -> Result<ValidatedCapabilities, Do
 
     let declared_classes = match obj.get("classes") {
         None | Some(Value::Null) => None,
-        Some(Value::Array(items)) => {
+        Some(Value::Array(items)) if items.len() <= MAX_ENUM_ITEMS => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 let Some(s) = item.as_str() else {
@@ -336,22 +639,9 @@ pub fn validate_capabilities(raw_json: &str) -> Result<ValidatedCapabilities, Do
         }
     }
 
-    let memory_pressure_paused = match obj.get("memory_pressure") {
-        None | Some(Value::Null) => false,
-        Some(Value::Object(pressure)) => match pressure.get("paused") {
-            Some(Value::Bool(paused)) => *paused,
-            _ => {
-                return Err(DomainError::BadRequest(
-                    "invalid verifier memory pressure".into(),
-                ));
-            }
-        },
-        Some(_) => {
-            return Err(DomainError::BadRequest(
-                "invalid verifier memory pressure".into(),
-            ));
-        }
-    };
+    let memory_pressure_paused = validate_memory_pressure(&obj)?;
+    validate_capability_bounds(&obj)?;
+    super::selfcheck::validate_wire(&obj)?;
 
     if let Some(profile) = obj.get("profile") {
         match profile.as_str() {
@@ -466,13 +756,7 @@ pub(super) fn normalize_inventory_page(caps: &mut Map<String, Value>) -> Result<
             } else {
                 text
             };
-            if name.len() > 2 * 1024 * 1024
-                || !name.split('.').all(|part| {
-                    let mut bytes = part.bytes();
-                    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
-                        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                })
-            {
+            if !valid_module_name(name) {
                 return Err(invalid());
             }
             if builds || (name != "Mathlib" && !name.starts_with("Mathlib.")) {
@@ -557,7 +841,7 @@ mod tests {
 
     #[test]
     fn capabilities_at_protocol_limit_are_accepted_and_larger_are_rejected() {
-        let prefix = r#"{"protocol_version":2,"toolchain":""#;
+        let prefix = r#"{"protocol_version":2,"unknown_blob":""#;
         let suffix = r#""}"#;
         let padding = MAX_CAPABILITIES_BYTES - prefix.len() - suffix.len();
         let raw = format!("{prefix}{}{suffix}", "a".repeat(padding));
@@ -571,5 +855,81 @@ mod tests {
         ));
         validate_capabilities(&too_large)
             .expect("the heartbeat budget does not apply to persisted merged inventories");
+    }
+
+    #[test]
+    fn capabilities_bound_known_strings_nested_objects_and_arrays() {
+        let oversized_toolchain = json!({
+            "protocol_version": 2,
+            "toolchain": "a".repeat(6 * 1024 * 1024),
+        })
+        .to_string();
+        assert!(matches!(
+            validate_capabilities(&oversized_toolchain),
+            Err(DomainError::BadRequest(message)) if message.contains("toolchain")
+        ));
+
+        let bounded = [
+            json!({"mathlib_rev": "f".repeat(257)}),
+            json!({"selfcheck_l2_toolchain": "a".repeat(257)}),
+            json!({"selfcheck_l2_mathlib_rev": "f".repeat(257)}),
+            json!({"local_environment_id": format!("sha256:{}", "A".repeat(64))}),
+            json!({"modules_baseline_id": "a".repeat(129)}),
+            json!({"l2_modules_baseline_id": "bad baseline"}),
+            json!({"worker_build_version": "v".repeat(65)}),
+            json!({"image_tier": "other"}),
+            json!({"self_update": "yes"}),
+            json!({"memory_pressure": {"paused": false, "unknown": "drop"}}),
+            json!({"memory_pressure": {"paused": false, "available_bytes": -1}}),
+            json!({"memory_pressure": {"paused": "no"}}),
+            json!({"overlay_profiles": {"OTHER": "profile"}}),
+            json!({"overlay_profiles": {"L1": "p".repeat(257)}}),
+            json!({
+                "cached_overlays": vec![format!("Valid.Name@{}", "a".repeat(64)); 257]
+            }),
+            json!({"cached_overlays": ["not-a-build-ref"]}),
+            json!({"overlay_profiles": [], "cached_overlays": "x"}),
+            json!({"modules": ["Bad..Name"]}),
+            json!({"kinds": vec!["L1"; MAX_ENUM_ITEMS + 1]}),
+            json!({"classes": vec!["SHORT"; MAX_ENUM_ITEMS + 1]}),
+            json!({"inventory_batch": {"id": "a".repeat(32), "index": 0, "total": 257}}),
+            json!({"inventory_digest": "sha256:short"}),
+        ];
+        for caps in bounded {
+            let raw = caps.to_string();
+            assert!(
+                validate_capabilities(&raw).is_err(),
+                "capabilities must be rejected: {raw}"
+            );
+        }
+
+        let profile =
+            r#"["leanprover/lean4:v4.36.0","fc4f59e577feb1a4956671bc04ac18aaaf8cd842"]"#;
+        let valid_nested = json!({
+            "protocol_version": 2,
+            "toolchain": "leanprover/lean4:v4.36.0",
+            "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+            "local_environment_id": format!("sha256:{}", "ab".repeat(32)),
+            "modules_baseline_id": "a".repeat(64),
+            "memory_pressure": {
+                "available_bytes": 42,
+                "total_bytes": null,
+                "cgroup_remaining_bytes": null,
+                "cgroup_oom_kill": 0,
+                "paused": true,
+                "recovery_samples": 1
+            },
+            "overlay_profiles": {
+                "L1": profile,
+                "AXIOMS": profile,
+                "L2": r#"["leanprover/lean4:v4.36.0",null]"#
+            },
+            "cached_overlays": [format!("Mathlib.Data@{}", "ab".repeat(32))],
+            "selfcheck": {"interval_seconds": 60, "result": null},
+            "selfcheck_instance": "cd".repeat(16)
+        });
+        let validated = validate_capabilities(&valid_nested.to_string())
+            .expect("field-bounded capabilities remain valid");
+        assert!(validated.memory_pressure_paused);
     }
 }
