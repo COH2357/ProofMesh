@@ -298,6 +298,7 @@ mod tests {
             mcp_fallback_all: false,
             signature_index: None,
             toolkit_catalog: None,
+            research_projects_file: None,
             mcp_lease_ttl: Duration::from_secs(1800),
             max_active_leases_per_member: None,
             planner_can_create_tasks: true,

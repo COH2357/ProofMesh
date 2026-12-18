@@ -3,6 +3,7 @@ import gzip
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -395,3 +396,238 @@ def test_github_gate_requires_session_callback_and_public_redirect(monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_refresh_toolkit_snapshot_rollback_restores_healthy_previous_and_rejects_corrupt(tmp_path):
+    """#725 1A/1D: a corrupt previous snapshot must not replace the live one."""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required for the shell refresh drill")
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    cargo = bin_dir / "cargo"
+    cargo.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+out=""
+snap=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    --snapshot) snap="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ -z "$snap" || ! -f "$snap" ]]; then
+  echo "fake cargo: missing snapshot" >&2
+  exit 1
+fi
+if ! grep -q '"revision":"[0-9a-f]\\{40\\}"' "$snap"; then
+  echo "fake cargo: invalid snapshot" >&2
+  exit 1
+fi
+printf '{"ok":true}\\n' > "$out"
+""",
+        encoding="utf-8",
+    )
+    cargo.chmod(0o755)
+    out = tmp_path / "toolkit-catalog.json"
+    previous = Path(str(out) + ".prev")
+    revision = "a" * 40
+    healthy = json.dumps(
+        {"schema_version": 2, "revision": revision, "entries": []},
+        separators=(",", ":"),
+    )
+    out.write_text(
+        json.dumps(
+            {"schema_version": 2, "revision": "b" * 40, "entries": []},
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    previous.write_text(healthy, encoding="utf-8")
+    env = os.environ.copy()
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    script = ROOT / "scripts" / "refresh_toolkit_snapshot.sh"
+    result = subprocess.run(
+        [bash, str(script), "--rollback", str(out)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert out.read_text(encoding="utf-8") == healthy
+    current = out.read_text(encoding="utf-8")
+    previous.write_text("{broken", encoding="utf-8")
+    result = subprocess.run(
+        [bash, str(script), "--rollback", str(out)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert out.read_text(encoding="utf-8") == current
+
+
+def _concurrent_fake_cargo(tmp_path):
+    """Fake cargo for two overlapping refresh/rollback invocations."""
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    cargo = bin_dir / "cargo"
+    cargo.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+sleep 0.4
+out=""
+snap=""
+revision=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    --snapshot) snap="$2"; shift 2 ;;
+    --revision) revision="$2"; shift 2 ;;
+    --expected-revision|--toolkit-dir|--source-repo) shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ -n "$snap" ]]; then
+  [[ -f "$snap" ]] || { echo "fake cargo: missing snapshot" >&2; exit 1; }
+  printf '{"ok":true}\\n' > "$out"
+else
+  printf '{"schema_version":2,"revision":"%s","entries":[]}\\n' "$revision" > "$out"
+fi
+""",
+        encoding="utf-8",
+    )
+    cargo.chmod(0o755)
+    return bin_dir
+
+
+def test_refresh_toolkit_snapshot_concurrent_rollbacks_use_unique_temp_paths(tmp_path):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required for the shell refresh drill")
+    bin_dir = _concurrent_fake_cargo(tmp_path)
+    out = tmp_path / "toolkit-catalog.json"
+    previous = Path(str(out) + ".prev")
+    revision = "a" * 40
+    healthy = json.dumps(
+        {"schema_version": 2, "revision": revision, "entries": []},
+        separators=(",", ":"),
+    )
+    out.write_text(
+        json.dumps(
+            {"schema_version": 2, "revision": "b" * 40, "entries": []},
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    previous.write_text(healthy, encoding="utf-8")
+    env = os.environ.copy()
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    script = ROOT / "scripts" / "refresh_toolkit_snapshot.sh"
+    processes = [
+        subprocess.Popen(
+            [bash, str(script), "--rollback", str(out)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(2)
+    ]
+    results = [process.communicate(timeout=60) for process in processes]
+    assert [process.returncode for process in processes] == [0, 0], results
+    assert out.read_text(encoding="utf-8") == healthy
+    leftovers = [path.name for path in tmp_path.iterdir() if "rollback." in path.name or "candidate." in path.name]
+    assert leftovers == []
+
+
+def test_refresh_toolkit_snapshot_concurrent_refreshes_use_unique_temp_paths(tmp_path):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required for the shell refresh drill")
+    bin_dir = _concurrent_fake_cargo(tmp_path)
+    git_exe = shutil.which("git")
+    if git_exe is None:
+        pytest.skip("git is required for the refresh drill")
+    out = tmp_path / "toolkit-catalog.json"
+    out.write_text(
+        json.dumps(
+            {"schema_version": 2, "revision": "b" * 40, "entries": []},
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    toolkit_dir = tmp_path / "toolkit"
+    toolkit_dir.mkdir()
+    kits = [
+        "VaughanHeathBrownKitCore",
+        "LargeSieveDispersionKitCore",
+        "ReflectedCorrelationKitCore",
+        "VaughanLargeSieveBridgeKitCore",
+        "HeathBrownIdentityKitCore",
+        "HarmanBuchstabSieveKitCore",
+        "TrilinearBilinearDispersionKitCore",
+        "BombieriVinogradovLevelKitCore",
+        "SiegelWalfiszMajorArcKitCore",
+    ]
+    (toolkit_dir / "docs" / "catalog.d").mkdir(parents=True)
+    (toolkit_dir / "lean" / "GoldbachCircleToolkit").mkdir(parents=True)
+    for kit in kits:
+        (toolkit_dir / "docs" / "catalog.d" / f"{kit}.json").write_text("{}", encoding="utf-8")
+        (toolkit_dir / "lean" / "GoldbachCircleToolkit" / f"{kit}.lean").write_text(
+            "-- fixture\n", encoding="utf-8"
+        )
+    subprocess.run([git_exe, "init", "-q", str(toolkit_dir)], check=True)
+    subprocess.run(
+        [git_exe, "-C", str(toolkit_dir), "add", "."], check=True
+    )
+    subprocess.run(
+        [
+            git_exe, "-C", str(toolkit_dir),
+            "-c", "user.name=Refresh Test", "-c", "user.email=refresh@test.invalid",
+            "commit", "-q", "-m", "fixture nine kits",
+        ],
+        check=True,
+    )
+    subprocess.run([git_exe, "-C", str(toolkit_dir), "branch", "-M", "main"], check=True)
+    revision = subprocess.run(
+        [git_exe, "-C", str(toolkit_dir), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    subprocess.run(
+        [git_exe, "-C", str(toolkit_dir), "remote", "add", "upstream", str(toolkit_dir)],
+        check=True,
+    )
+    env = os.environ.copy()
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    env["TOOLKIT_DIR"] = str(toolkit_dir)
+    env["TOOLKIT_REMOTE"] = "upstream"
+    env["TOOLKIT_BRANCH"] = "main"
+    script = ROOT / "scripts" / "refresh_toolkit_snapshot.sh"
+    processes = [
+        subprocess.Popen(
+            [bash, str(script), str(out), revision],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(2)
+    ]
+    results = [process.communicate(timeout=60) for process in processes]
+    assert [process.returncode for process in processes] == [0, 0], results
+    live = json.loads(out.read_text(encoding="utf-8"))
+    assert live["revision"] == revision
+    backups = list(tmp_path.glob("toolkit-catalog.json.prev*"))
+    for backup in backups:
+        assert json.loads(backup.read_text(encoding="utf-8"))["schema_version"] == 2
+    leftovers = [
+        path.name
+        for path in tmp_path.iterdir()
+        if ".tmp." in path.name or ".candidate." in path.name or ".rollback." in path.name
+    ]
+    assert leftovers == []

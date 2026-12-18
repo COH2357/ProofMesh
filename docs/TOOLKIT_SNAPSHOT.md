@@ -10,8 +10,7 @@ cargo run --locked --manifest-path rust/Cargo.toml -p pm-service --example toolk
   --source-repo https://github.com/goldbach-proofs-resources/goldbach-grh-circle-toolkit \
   --out /srv/proofmesh/toolkit-catalog.json
 
-# 健康检查示例（examples/toolkit_snapshot_health.rs 校验其内置的 R5 五套库清单；
-# 九套自研库由 tests/toolkit_snapshot_five_kits.rs 与证据脚本覆盖）
+# 健康检查示例（examples/toolkit_snapshot_health.rs 校验内置的九套 R5/R6 库清单）
 cargo run --locked --manifest-path rust/Cargo.toml -p pm-service --example toolkit_snapshot_health -- \
   --snapshot /srv/proofmesh/toolkit-catalog.json \
   --expected-revision "$revision" \
@@ -27,9 +26,16 @@ cargo test --locked --manifest-path rust/Cargo.toml -p pm-service --offline \
 
 `dev` 分支已合入 [#673](https://github.com/ProofMesh-org/ProofMesh/pull/673)（文献条目支持）与 [#677](https://github.com/ProofMesh-org/ProofMesh/pull/677)（`search_verified_lemmas`）。如需兼容尚未包含 `#673` 的旧版 Host，可显式加 `--without-literature` 生成两类快照。生成器在进程内直接调用生产加载器 `ToolkitCatalog::from_json_str` 完成全量校验，失败时报错并保留上一个文件。
 
-`scripts/refresh_toolkit_snapshot_5kits.sh` 仍把「fetch 工具库 main → 确认五套 R5 库的 catalog shard 与 Lean 模块都在该提交 → 生成快照 → 健康检查」串成一条命令（脚本未随 R6 改动）；九套库与前提元数据的刷新按上面的通用 `toolkit_snapshot` 命令加 `full_snapshot_evidence_harness` 执行。任何一步失败都以非零退出，不会覆盖上一个健康快照。
+`scripts/refresh_toolkit_snapshot.sh` 把「fetch 工具库 main → 确认九套 R5/R6 库的 catalog shard 与 Lean 模块都在该提交 → 生成 candidate → 九库健康检查 → 原子替换」串成一条命令；旧的 `scripts/refresh_toolkit_snapshot_5kits.sh` 仅作为兼容入口转发。健康检查通过后才会把旧快照复制到 `OUT.prev` 并替换 `OUT`；任何一步失败都以非零退出，candidate 会被清理，正式快照保持不变。需要回滚时运行：
 
-可将生成步骤交给部署侧定时任务，例如每三小时先 fetch 经批准的上游分支，解析完整提交 SHA，再从该提交生成文件。对比上次成功部署的 SHA，未变化时跳过。只有校验和原子替换成功后，才滚动重启设置了 `PROOFMESH_TOOLKIT_CATALOG=/srv/proofmesh/toolkit-catalog.json` 的 Host。
+```sh
+scripts/refresh_toolkit_snapshot.sh --rollback /srv/proofmesh/toolkit-catalog.json
+```
+
+回滚同样先对 `OUT.prev` 做健康检查，再原子替换 `OUT`；损坏的备份不会覆盖当前可用快照。九套库与前提元数据的完整检索证据仍可按上面的 `full_snapshot_evidence_harness` 生成。
+
+可将生成步骤交给部署侧定时任务，例如每三小时先 fetch 经批准的上游分支，解析完整提交 SHA，再从该提交生成文件。对比上次成功部署的 SHA，未变化时跳过。只有校验和原子替换成功后，才滚动重启设置了 `PROOFMESH_TOOLKIT_CATALOG=/srv/proofmesh/toolkit-catalog.json` 的 Host；未设置该变量时，`search_toolkit_catalog` 会返回 `available=false` 与「No toolkit catalog is configured on this Host.」提示。在本地目录已配置且设置了 `PROOFMESH_FALLBACK_UPSTREAM` 时，带 `task_id` 的目录查询会转发给兼容 Host（任务级验证覆盖由上游负责），全局查询仍由本地 `PROOFMESH_TOOLKIT_CATALOG` 服务；本地目录不可用时任务查询返回本地 unavailable，不交给上游。
+刷新和回滚脚本为每次调用生成独立 pid/纳秒/随机后缀的临时文件（`candidate`、`health`、`rollback.tmp`、`backup.tmp`），`cleanup` 只删除本次调用的临时文件；并发执行的定时任务或人工命令不会相互覆盖或删除临时路径。
 
 ## 已合入的 parity 工具库（main@313cf0d）
 

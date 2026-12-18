@@ -264,6 +264,7 @@ fn check_compression_policy(addr: std::net::SocketAddr) {
     let client = |source: [u8; 4]| {
         reqwest::blocking::Client::builder()
             .no_proxy()
+            .gzip(false)
             .local_address(std::net::IpAddr::from(source))
             .timeout(std::time::Duration::from_secs(5))
             .build()

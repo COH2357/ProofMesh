@@ -199,3 +199,13 @@ Remove-Item Env:PM_SUCCESS_CORPUS_INDEX
 ```
 
 证据文件（`<out-dir>/`）：`success_corpus_index.json`、`success_corpus_mine_strong_goldbach_reflected_parity.json`、`success_corpus_mine_blue_linnik_short_shift_minor_arc.json`、`success_corpus_report.md`、`success_corpus_hashes.txt`、`r6_success_index_stdout.log` / `r6_success_index_measure.json`、`r6_success_mine_strong_*`、`r6_success_mine_blue_*`。
+
+## 9. 线上数据源只读检查（#725 1A/1D）
+
+`search_success_cases` 的线上验收不能只看请求成功：内置 12 文件夹具会在
+`using_builtin_fixture=true`、`index_source=builtin_fixture` 时正常返回，真实索引漏配
+或损坏时也可能回退。用 `pm-service` 的 `research_readonly_check` example 同时核对
+`index_source`、`using_builtin_fixture`、`load_warning`、`index_sha256`、文件/声明计数
+和已知只在全量语料中存在的声明；它也会一并调用工具目录、障碍账本和任务/探索只读
+接口，给出机器可读报告。完整命令、字段判定和故障处理见
+[STAGE1_READONLY_CHECK.md](STAGE1_READONLY_CHECK.md)。

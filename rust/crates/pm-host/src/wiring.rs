@@ -47,6 +47,7 @@ use pm_service::mcp::catalog::{McpRoutingPolicy, DEFAULT_NATIVE_RUST_TOOLS};
 use pm_service::mcp::{signatures::SignatureIndex, toolkit::ToolkitCatalog};
 use pm_service::mcp::{McpConfig, McpOutcome, McpSession, RepositoryPlannerTools};
 use pm_service::oauth::OAuthManager;
+use pm_service::research_projects::ResearchProjectCatalog;
 use pm_service::{
     AdminControlService, AdminSettingsService, GitHubDeviceFlowService, GitHubDeviceHttpClient,
     InviteTokenService, McpService, PlannerWriteService, ProverInstanceService,
@@ -142,6 +143,15 @@ impl<R, S> RegistryService<R, S> {
             public_live_cache: std::array::from_fn(|_| SnapshotCache::new(public_live_cache_ttl)),
             health_extras,
         }
+    }
+
+    /// #725 B-batch E1 (#826, #833) closeout ledger; fail-closed when unwired.
+    fn research_closeout_service(
+        &self,
+    ) -> Result<&pm_service::research_closeout::ResearchCloseoutService, DomainError> {
+        self.registry.research_closeout.as_ref().ok_or_else(|| {
+            DomainError::ServiceUnavailable("research closeout service is not wired".into())
+        })
     }
 
     /// #642 patrol slice; fail-closed when the host did not wire a patrol
@@ -416,6 +426,54 @@ where
 
     async fn patrol_run(&self, now: f64) -> Result<Value, DomainError> {
         self.patrol_service()?.patrol_run(now).await
+    }
+
+    async fn research_closeout_record_delivery(
+        &self,
+        auth: &AuthContext,
+        input: &pm_domain::research_closeout::CloseoutDeliverySubmission,
+        now: f64,
+    ) -> Result<Value, DomainError> {
+        self.research_closeout_service()?
+            .record_delivery(auth, input, now)
+            .await
+    }
+
+    async fn research_closeout_list_deliveries(
+        &self,
+        auth: &AuthContext,
+        query: &pm_domain::research_closeout::CloseoutDeliveryListQuery,
+    ) -> Result<Value, DomainError> {
+        self.research_closeout_service()?
+            .list_deliveries(auth, query)
+            .await
+    }
+
+    async fn research_closeout_delivery_blocker(
+        &self,
+        auth: &AuthContext,
+        query: &pm_domain::research_closeout::CloseoutDeliveryBlockerQuery,
+    ) -> Result<Value, DomainError> {
+        self.research_closeout_service()?
+            .delivery_blocker(auth, query)
+            .await
+    }
+
+    async fn research_closeout_decide_delivery(
+        &self,
+        auth: &AuthContext,
+        input: &pm_domain::research_closeout::CloseoutDeliveryDecision,
+        now: f64,
+    ) -> Result<Value, DomainError> {
+        self.research_closeout_service()?
+            .decide_delivery(auth, input, now)
+            .await
+    }
+
+    fn research_closeout_service(
+        &self,
+    ) -> Result<&pm_service::research_closeout::ResearchCloseoutService, DomainError> {
+        RegistryService::research_closeout_service(self)
     }
 
     async fn sync_health(&self, _auth: &AuthContext) -> Result<Value, DomainError> {
@@ -1632,6 +1690,15 @@ pub(crate) fn load_mcp_config(config: &HostConfig) -> Result<McpConfig, String> 
     Ok(mcp)
 }
 
+pub(crate) fn load_research_projects(
+    config: &HostConfig,
+) -> Result<Arc<ResearchProjectCatalog>, String> {
+    match &config.research_projects_file {
+        Some(path) => Ok(Arc::new(ResearchProjectCatalog::from_path(path)?)),
+        None => Ok(Arc::new(ResearchProjectCatalog::default_725())),
+    }
+}
+
 /// Builds the full service graph, router, and optional Phase 2 background tasks
 /// (single-active `LeaseReclaimer` + `PgQueueNotifier`).
 pub async fn build_host_runtime(
@@ -1664,6 +1731,7 @@ pub(crate) async fn build_with_github(
     };
     let router_telemetry = Arc::new(RouterTelemetry::new());
 
+    let research_projects = load_research_projects(config)?;
     let wired = match &config.database_url {
         Some(dsn) => {
             let mcp_config = load_mcp_config(config)?;
@@ -1717,6 +1785,8 @@ pub(crate) async fn build_with_github(
                         member_tier_overrides: config.member_tier_overrides.clone(),
                     },
                 )
+                .with_research_closeout(Arc::new(repositories.clone()), research_projects.clone())
+                .with_research_closeout_extended(Arc::new(repositories.clone()))
                 .with_patrol(Arc::new(repositories.clone()))
                 .with_sync_health(Arc::new(repositories.clone()))
                 .with_reflux_congestion(Arc::new(repositories.clone()))
@@ -2074,6 +2144,7 @@ pub(crate) async fn build_with_github(
         .with_metrics_service(wired.metrics)
         .with_verifier_service(wired.verifier)
         .with_mcp_service(wired.mcp)
+        .with_research_projects(research_projects)
         .with_planner_service(wired.planner)
         .with_settings_service(wired.settings)
         .with_oauth(wired.oauth)
