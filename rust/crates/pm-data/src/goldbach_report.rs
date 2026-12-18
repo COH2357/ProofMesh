@@ -440,42 +440,64 @@ async fn next_settle_key(
 }
 
 /// Append the single reversal of every unreversed `problem_pass` settlement
-/// event of one report batch. Report-path events are identified by their batch
-/// `subject` (`desk:submission_id`); manually confirmed batches use their
-/// `receipt_key` as subject, so their exact settle keys are matched as well.
-/// The schema trigger re-checks that each reversal negates the original
-/// member and amount, keeping append-only semantics intact.
+/// event of one report batch. Only exact report settle keys
+/// (`{desk}:{submission_id}:settle:{member}` and their `:g{n}` correction
+/// generations) are matched; `subject` is never used because a manual batch
+/// `(desk=E, receipt_key=D:S)` shares the `D:S` subject with report batch
+/// `(desk=D, submission_id=S)`. The schema trigger re-checks that each
+/// reversal negates the original member and amount, keeping append-only
+/// semantics intact.
 async fn reverse_report_batch(
     tx: &mut Transaction<'_, Postgres>,
-    subject: &str,
     desk: &str,
     submission_id: &str,
-    frozen_members: &std::collections::BTreeSet<String>,
+    members: &std::collections::BTreeSet<String>,
     now: f64,
 ) -> Result<usize, DataError> {
-    let mut settle_keys: Vec<String> = frozen_members
+    let member_ids: Vec<String> = members
         .iter()
-        .map(|member| format!("{desk}:{submission_id}:settle:{member}"))
+        .filter(|member| !member.trim().is_empty())
+        .cloned()
         .collect();
-    settle_keys.sort();
-    settle_keys.dedup();
-    let rows: Vec<(String, String, f64)> = sqlx::query_as(
-        "SELECT o.event_id, o.member_id, o.points
+    if member_ids.is_empty() {
+        return Ok(0);
+    }
+    let rows: Vec<(String, String, f64, String)> = sqlx::query_as(
+        "SELECT o.event_id, o.member_id, o.points, o.idempotency_key
          FROM internal_score_events o
          WHERE o.source='problem_pass'
-           AND (o.subject=$1 OR o.idempotency_key = ANY($2::text[]))
+           AND o.member_id = ANY($1::text[])
            AND NOT EXISTS (
                SELECT 1 FROM internal_score_events r WHERE r.reversal_of=o.event_id
            )
          ORDER BY o.created_at, o.event_id",
     )
-    .bind(subject)
-    .bind(&settle_keys)
+    .bind(&member_ids)
     .fetch_all(&mut **tx)
     .await?;
     let reason = format!("receiver reversed report {desk}:{submission_id}");
     let mut reversed = 0usize;
-    for (event_id, member_id, points) in rows {
+    for (event_id, member_id, points, idempotency_key) in rows {
+        // Report settlements are the exact `{desk}:{submission_id}:settle:{member}`
+        // keys and their `:g{n}` correction generations. Never match by
+        // `subject`: a manual batch `(desk=E, receipt_key=D:S)` shares the
+        // subject `D:S` with report batch `(desk=D, submission_id=S)` while its
+        // settle key is `E:D:S:settle:{member}`.
+        let base_key = format!("{desk}:{submission_id}:settle:{member_id}");
+        let generation_prefix = format!("{base_key}:g");
+        let is_batch_settle = idempotency_key == base_key
+            || idempotency_key
+                .strip_prefix(&generation_prefix)
+                .is_some_and(|generation| {
+                    !generation.is_empty()
+                        && generation.bytes().all(|b| b.is_ascii_digit())
+                        && generation
+                            .parse::<u32>()
+                            .is_ok_and(|generation| generation >= 2)
+                });
+        if !is_batch_settle {
+            continue;
+        }
         let reversal_points = -points;
         let key = format!("reversal:{event_id}");
         let inserted = sqlx::query(
@@ -634,15 +656,30 @@ pub async fn apply_report_result(
                 })
             })
         });
-    let uid_to_member: BTreeMap<u64, String> = roster
+    // Frozen UID mappings take precedence over the live roster so a member
+    // unbound or renamed after the first send keeps its attribution.
+    let mut uid_to_member: BTreeMap<u64, String> = doc.items[index]
+        .frozen_uid_members
         .iter()
-        .map(|(m, (uid, _))| (*uid, m.clone()))
+        .flatten()
+        .filter(|(_, member)| !member.trim().is_empty())
+        .map(|(uid, member)| (*uid, member.clone()))
         .collect();
+    for (member, (uid, _)) in roster {
+        uid_to_member.entry(*uid).or_insert_with(|| member.clone());
+    }
     let expected: BTreeMap<u64, String> = match &sent_uids {
         Some(uids) if !uids.is_empty() => uids
             .iter()
-            .map(|uid| (*uid, uid_to_member.get(uid).cloned().unwrap_or_default()))
-            .collect(),
+            .map(|uid| {
+                let member = uid_to_member.get(uid).cloned().ok_or_else(|| {
+                    DataError::Conflict(format!(
+                        "frozen report UID {uid} has no stable member mapping"
+                    ))
+                })?;
+                Ok((*uid, member))
+            })
+            .collect::<Result<BTreeMap<_, _>, DataError>>()?,
         _ => roster
             .iter()
             .filter(|(member, _)| frozen_members.contains(*member))
@@ -653,6 +690,19 @@ pub async fn apply_report_result(
     let previously_confirmed_points = doc.items[index].confirmed_points;
     let previously_verdict = doc.items[index].confirmed_verdict.clone();
     let previously_awards = doc.items[index].confirmed_awards.clone();
+    let mut report_members = frozen_members.clone();
+    report_members.extend(expected.values().cloned());
+    if let Some(mapping) = &doc.items[index].frozen_uid_members {
+        report_members.extend(mapping.iter().map(|(_, member)| member.clone()));
+    }
+    if let Some(awards) = &previously_awards {
+        for (uid, _) in awards {
+            if let Some(member) = uid_to_member.get(uid) {
+                report_members.insert(member.clone());
+            }
+        }
+    }
+    report_members.retain(|member| !member.trim().is_empty());
     let subject = format!("{desk}:{submission_id}");
     let settle_key = |member: &str| format!("{desk}:{submission_id}:settle:{member}");
     let mut awarded_points = 0f64;
@@ -663,9 +713,11 @@ pub async fn apply_report_result(
             ));
         }
         let reversed =
-            reverse_report_batch(&mut tx, &subject, desk, submission_id, &frozen_members, now)
-                .await?;
-        if already_confirmed && previously_verdict.as_deref() == Some("reversed") && reversed == 0 {
+            reverse_report_batch(&mut tx, desk, submission_id, &report_members, now).await?;
+        if already_confirmed
+            && previously_verdict.as_deref() == Some("reversed")
+            && reversed == 0
+        {
             // Idempotent replay: the batch was already reversed and the
             // ledger holds exactly one reversal per settled event.
             tx.commit().await?;
@@ -782,8 +834,7 @@ pub async fn apply_report_result(
             // Defensive: a batch recorded as reversed must have a zero net
             // ledger baseline before the corrected settlement is booked
             // (also repairs a legacy row where only the staging flag moved).
-            reverse_report_batch(&mut tx, &subject, desk, submission_id, &frozen_members, now)
-                .await?;
+            reverse_report_batch(&mut tx, desk, submission_id, &report_members, now).await?;
         }
         // Validate the complete UID set against the frozen members that are
         // currently bound to a GitHub UID. First settlement uses the frozen

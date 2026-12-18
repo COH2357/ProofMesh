@@ -8,7 +8,7 @@
 use pm_data::{
     goldbach_report::{apply_report_result, ApplyOutcome, ReportOutcome},
     problem_pass::load_staging,
-    PgPoolConfig, PgPoolHandle,
+    PgPoolConfig, PgPoolHandle, PgRepositories,
 };
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -645,4 +645,276 @@ async fn postgres_report_reversed_reverses_ledger_and_allows_correction() {
     let (_, _, verdict, _) = item_details(&pool, "S7").await;
     assert_eq!(verdict.as_deref(), Some("no_credit"));
     assert_eq!(problem_pass_count_for_subject(&pool, "D2:S7").await, 0);
+}
+
+
+#[tokio::test]
+async fn postgres_report_reversal_does_not_touch_manual_batch_with_same_subject() {
+    let Some(dsn) = test_dsn() else {
+        return;
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let schema = format!(
+        "pm_report_subject_{}_{}",
+        std::process::id(),
+        nanos % 1_000_000_000
+    );
+    let admin = PgPoolHandle::connect(&PgPoolConfig::new(&dsn))
+        .await
+        .unwrap();
+    pm_data::ensure_migration_schema(&admin, &schema)
+        .await
+        .unwrap();
+    let pool = PgPoolHandle::connect(&PgPoolConfig {
+        max_connections: 8,
+        acquire_timeout: Duration::from_secs(5),
+        statement_timeout: Some(Duration::from_secs(10)),
+        ..PgPoolConfig::new(&dsn).with_schema(&schema)
+    })
+    .await
+    .expect("connect test schema");
+    pm_data::apply_schema_migrations(
+        &pool,
+        &pm_data::load_schema_bundle().unwrap(),
+        1_700_000_000.,
+    )
+    .await
+    .unwrap();
+
+    let now = 1_765_756_800.;
+    let roster: BTreeMap<String, (u64, String)> =
+        [("m-1".to_string(), (101, "one".to_string()))]
+            .into_iter()
+            .collect();
+    set_switch(&pool, "internal_score_ledger", true).await;
+    set_switch(&pool, "goldbach_report_enabled", true).await;
+    let staging_items = vec![
+        serde_json::json!({
+            "receipt_key": "S1",
+            "task_id": "L-S1",
+            "desk": "D",
+            "ratio_vector": {"m-1": 1.0},
+            "captured_at": 1,
+            "confirmed": false,
+            "confirmed_points": 0,
+        }),
+        serde_json::json!({
+            "receipt_key": "D:S1",
+            "task_id": "L-manual",
+            "desk": "E",
+            "ratio_vector": {"m-1": 1.0},
+            "captured_at": 1,
+            "confirmed": false,
+            "confirmed_points": 0,
+        }),
+    ];
+    sqlx::query("INSERT INTO runtime_settings(name, value, version) VALUES($1, $2, 1)")
+        .bind("problem_pass_staging")
+        .bind(
+            serde_json::json!({"schema_version": 1, "captured_at": 1, "items": staging_items})
+                .to_string(),
+        )
+        .execute(pool.pool())
+        .await
+        .unwrap();
+
+    // Manual batch (desk=E, receipt_key="D:S1") books subject "D:S1" under key
+    // "E:D:S1:settle:m-1" -- the same subject as report batch (desk=D, S1).
+    let repo = PgRepositories::new(pool.clone());
+    let manual = pm_data::problem_pass::confirm_problem_pass(&repo, "E", "D:S1", 50., now)
+        .await
+        .unwrap();
+    assert_eq!(manual, 1);
+
+    let outcome = apply_report_result(
+        &pool,
+        "D",
+        "S1",
+        &ReportOutcome::Posted {
+            awards: vec![(101, 30)],
+        },
+        &roster,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-1").await, 80.);
+
+    // Reversing the report batch must reverse only "D:S1:settle:m-1"; the
+    // manual ledger event keeps its 50 points.
+    let outcome = apply_report_result(&pool, "D", "S1", &ReportOutcome::Reversed, &roster, now)
+        .await
+        .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-1").await, 50.);
+    let manual_reversals: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM internal_score_events r
+         JOIN internal_score_events o ON o.event_id = r.reversal_of
+         WHERE o.idempotency_key = 'E:D:S1:settle:m-1'",
+    )
+    .fetch_one(pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(manual_reversals, 0);
+    let report_reversals: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM internal_score_events r
+         JOIN internal_score_events o ON o.event_id = r.reversal_of
+         WHERE o.idempotency_key = 'D:S1:settle:m-1'",
+    )
+    .fetch_one(pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(report_reversals, 1);
+}
+
+#[tokio::test]
+async fn postgres_report_applies_frozen_uid_mapping_after_roster_drift() {
+    let Some(dsn) = test_dsn() else {
+        return;
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let schema = format!(
+        "pm_report_frozen_uid_{}_{}",
+        std::process::id(),
+        nanos % 1_000_000_000
+    );
+    let admin = PgPoolHandle::connect(&PgPoolConfig::new(&dsn))
+        .await
+        .unwrap();
+    pm_data::ensure_migration_schema(&admin, &schema)
+        .await
+        .unwrap();
+    let pool = PgPoolHandle::connect(&PgPoolConfig {
+        max_connections: 8,
+        acquire_timeout: Duration::from_secs(5),
+        statement_timeout: Some(Duration::from_secs(10)),
+        ..PgPoolConfig::new(&dsn).with_schema(&schema)
+    })
+    .await
+    .expect("connect test schema");
+    pm_data::apply_schema_migrations(
+        &pool,
+        &pm_data::load_schema_bundle().unwrap(),
+        1_700_000_000.,
+    )
+    .await
+    .unwrap();
+
+    let now = 1_765_756_800.;
+    let frozen_body = serde_json::json!({
+        "contract_version": 1,
+        "desk": "D3",
+        "gap": "G",
+        "submission_id": "S8",
+        "run_id": 1,
+        "version": 1,
+        "total": 100,
+        "members": [
+            {"uid": 101, "login": "one", "weight": 60},
+            {"uid": 102, "login": "two", "weight": 40}
+        ]
+    })
+    .to_string();
+    let legacy_body = serde_json::json!({
+        "contract_version": 1,
+        "desk": "D3",
+        "gap": "G",
+        "submission_id": "S9",
+        "run_id": 1,
+        "version": 1,
+        "total": 10,
+        "members": [{"uid": 999, "login": "gone", "weight": 10}]
+    })
+    .to_string();
+    set_switch(&pool, "internal_score_ledger", true).await;
+    set_switch(&pool, "goldbach_report_enabled", true).await;
+    let staging_items = vec![
+        serde_json::json!({
+            "receipt_key": "S8",
+            "task_id": "L-S8",
+            "desk": "D3",
+            "ratio_vector": {"m-1": 0.6, "m-2": 0.4},
+            "captured_at": 1,
+            "confirmed": false,
+            "confirmed_points": 0,
+            "frozen_request_body": frozen_body,
+            "frozen_uid_members": [[101, "m-1"], [102, "m-2"]],
+        }),
+        serde_json::json!({
+            "receipt_key": "S9",
+            "task_id": "L-S9",
+            "desk": "D3",
+            "ratio_vector": {"m-1": 1.0},
+            "captured_at": 1,
+            "confirmed": false,
+            "confirmed_points": 0,
+            "frozen_request_body": legacy_body,
+        }),
+    ];
+    sqlx::query("INSERT INTO runtime_settings(name, value, version) VALUES($1, $2, 1)")
+        .bind("problem_pass_staging")
+        .bind(
+            serde_json::json!({"schema_version": 1, "captured_at": 1, "items": staging_items})
+                .to_string(),
+        )
+        .execute(pool.pool())
+        .await
+        .unwrap();
+
+    // The live roster no longer binds either frozen UID; the persisted mapping
+    // must still attribute both awards and allow reversal.
+    let empty_roster: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    let outcome = apply_report_result(
+        &pool,
+        "D3",
+        "S8",
+        &ReportOutcome::Posted {
+            awards: vec![(101, 60), (102, 40)],
+        },
+        &empty_roster,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-1").await, 60.);
+    assert_eq!(total_balance(&pool, "m-2").await, 40.);
+
+    // A legacy frozen body without a stored mapping fails before writing an
+    // empty member row instead of tripping the non-empty ledger constraint.
+    let legacy = apply_report_result(
+        &pool,
+        "D3",
+        "S9",
+        &ReportOutcome::Posted {
+            awards: vec![(999, 10)],
+        },
+        &empty_roster,
+        now,
+    )
+    .await
+    .expect_err("unmapped frozen UID must fail clearly");
+    assert!(matches!(legacy, pm_data::DataError::Conflict(_)));
+    assert_eq!(problem_pass_count_for_subject(&pool, "D3:S9").await, 0);
+
+    let outcome = apply_report_result(
+        &pool,
+        "D3",
+        "S8",
+        &ReportOutcome::Reversed,
+        &empty_roster,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ApplyOutcome::Applied);
+    assert_eq!(total_balance(&pool, "m-1").await, 0.);
+    assert_eq!(total_balance(&pool, "m-2").await, 0.);
 }

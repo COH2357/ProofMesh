@@ -526,6 +526,11 @@ async fn report_tick_freezes_the_request_body_across_retries() {
         items[0]["frozen_request_body"].as_str().is_some(),
         "the frozen body must be persisted in staging"
     );
+    assert_eq!(
+        items[0]["frozen_uid_members"],
+        json!([[101, "m-a"], [102, "m-b"]]),
+        "the frozen body must persist its stable UID -> member mapping"
+    );
 
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(admin.pool())

@@ -86,6 +86,11 @@ pub struct StagedProblemPass {
     /// and in items that have not been sent yet.
     #[serde(default)]
     pub frozen_request_body: Option<String>,
+    /// Stable `uid -> member_id` mapping captured when `frozen_request_body`
+    /// is first frozen. A later roster unbinding or rename must not lose the
+    /// attribution required to settle or reverse the receiver verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_uid_members: Option<Vec<(u64, String)>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,6 +232,7 @@ pub fn stage_new_passes(
             report_attempts: 0,
             report_stuck: false,
             frozen_request_body: None,
+            frozen_uid_members: None,
         });
     }
     out
@@ -904,6 +910,7 @@ mod tests {
             report_attempts: 0,
             report_stuck: false,
             frozen_request_body: None,
+            frozen_uid_members: None,
         };
         assert!(reportable(&item));
         item.run_id = None;
