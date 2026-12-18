@@ -216,7 +216,7 @@ fn e4_string_list(value: Option<&Value>) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|item| nonempty(*item))
+        .filter(|item| nonempty(item))
         .map(str::to_owned)
         .collect()
 }
@@ -232,7 +232,7 @@ fn e4_kit_entry(snapshot: &Value, source: &Value, key: &str) -> Result<Option<E4
     let fingerprint = row
         .get("fingerprint")
         .and_then(Value::as_str)
-        .filter(|value| nonempty(*value))
+        .filter(|value| nonempty(value))
         .ok_or_else(|| format!("E4 entry {key} is missing its fingerprint"))?;
     let contents = snapshot
         .get("contents")
@@ -254,13 +254,13 @@ fn e4_kit_entry(snapshot: &Value, source: &Value, key: &str) -> Result<Option<E4
     let module = body
         .get("import")
         .and_then(Value::as_str)
-        .filter(|value| nonempty(*value))
+        .filter(|value| nonempty(value))
         .ok_or_else(|| format!("E4 kit entry {key} has no import"))?
         .to_owned();
     let entry_id = ["id", "qualified_name", "decl_name"]
         .iter()
         .find_map(|field| body.get(*field).and_then(Value::as_str))
-        .filter(|value| nonempty(*value))
+        .filter(|value| nonempty(value))
         .unwrap_or(key)
         .to_owned();
     Ok(Some(E4KitEntry {
@@ -320,12 +320,12 @@ pub fn toolkit_changes_from_e4_snapshots(
     let from_revision = previous_source
         .get("revision")
         .and_then(Value::as_str)
-        .filter(|value| nonempty(*value))
+        .filter(|value| nonempty(value))
         .ok_or_else(|| "E4 previous source revision is missing".to_string())?;
     let to_revision = next_source
         .get("revision")
         .and_then(Value::as_str)
-        .filter(|value| nonempty(*value))
+        .filter(|value| nonempty(value))
         .ok_or_else(|| "E4 next source revision is missing".to_string())?;
     let keys = e4_entry_keys(previous_source)?
         .union(&e4_entry_keys(next_source)?)
