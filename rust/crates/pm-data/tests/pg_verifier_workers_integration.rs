@@ -137,8 +137,10 @@ async fn postgres_verifier_worker_repository_contract() {
     .execute(pool.pool())
     .await
     .unwrap();
-    sqlx::query("INSERT INTO tasks(task_id, module_name, frozen_statement, imports, backend)
-         VALUES ('task_dirty', 'M', 'statement', '[]', 'lean')")
+    sqlx::query(
+        "INSERT INTO tasks(task_id, module_name, frozen_statement, imports, backend)
+         VALUES ('task_dirty', 'M', 'statement', '[]', 'lean')",
+    )
     .execute(pool.pool())
     .await
     .unwrap();
@@ -187,11 +189,7 @@ async fn postgres_verifier_worker_repository_contract() {
         .execute(pool.pool())
         .await
         .unwrap();
-    let drained = repo
-        .get_worker("w-pg-1", now + 0.6)
-        .await
-        .unwrap()
-        .unwrap();
+    let drained = repo.get_worker("w-pg-1", now + 0.6).await.unwrap().unwrap();
     assert_eq!(drained.active_jobs, 0);
 
     // A reclaimer racing an upload must skip the owner's staging area. Once the
