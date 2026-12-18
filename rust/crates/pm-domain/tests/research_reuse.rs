@@ -1,12 +1,14 @@
 use pm_domain::research_reuse::{
-    reactivation_suggestion, ReactivationStore, ResearchRouteToolUse, ToolkitChangeEvent,
-    ToolkitChangeKind,
+    reactivation_suggestion, toolkit_changes_from_e4_snapshots, ReactivationStore,
+    ResearchRouteToolUse, ToolkitChangeEvent, ToolkitChangeKind,
 };
+use serde_json::Value;
 
 const ENTRY: &str = "VaughanHeathBrownKitCore";
 const MODULE: &str = "GoldbachCircleToolkit.VaughanHeathBrownKitCore";
 const IDENTITY: &str = "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughan_identity";
 const FINITE_SUM: &str = "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughan_finite_sum";
+const FINITE_SUM_V2: &str = "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughan_finite_sum_v2";
 
 fn route(id: &str) -> ResearchRouteToolUse {
     ResearchRouteToolUse {
@@ -193,4 +195,117 @@ fn malformed_version_transitions_are_ignored() {
     let mut retract_with_target = retract();
     retract_with_target.to_revision = Some("rev-new".into());
     assert!(reactivation_suggestion(&retract_with_target, &[route("route-1")]).is_none());
+}
+
+#[test]
+fn same_route_id_in_different_scopes_is_not_collapsed() {
+    let mut other_project = route("route-1");
+    other_project.project_id = "project-other".into();
+    let mut other_task = route("route-1");
+    other_task.task_id = "task-other".into();
+    let mut other_version = route("route-1");
+    other_version.target_version = 8;
+
+    let suggestion = reactivation_suggestion(
+        &update(),
+        &[route("route-1"), other_project, other_task, other_version],
+    )
+    .expect("all four route scopes match");
+    assert_eq!(suggestion.affected_routes.len(), 4);
+    let mut scopes = suggestion
+        .affected_routes
+        .iter()
+        .map(|item| {
+            (
+                item.project_id.clone(),
+                item.task_id.clone(),
+                item.target_version,
+            )
+        })
+        .collect::<Vec<_>>();
+    scopes.sort();
+    assert_eq!(
+        scopes,
+        vec![
+            ("project-e3".into(), "task-e3".into(), 7),
+            ("project-e3".into(), "task-e3".into(), 8),
+            ("project-e3".into(), "task-other".into(), 7),
+            ("project-other".into(), "task-e3".into(), 7),
+        ]
+    );
+}
+
+#[test]
+fn e4_snapshot_contract_projects_update_retraction_and_idempotency() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/e3/e4-reactivation-contract.json"
+    ))
+    .expect("valid contract fixture");
+    let previous = &fixture["previous_snapshot"];
+    let updated = &fixture["updated_snapshot"];
+    let retracted = &fixture["retracted_snapshot"];
+    let routes: Vec<ResearchRouteToolUse> =
+        serde_json::from_value(fixture["routes"].clone()).expect("fixture routes");
+    let routes_for_retract: Vec<ResearchRouteToolUse> =
+        serde_json::from_value(fixture["routes_for_retract"].clone())
+            .expect("fixture retract routes");
+
+    let events = toolkit_changes_from_e4_snapshots(previous, updated, "toolkit")
+        .expect("project the E4-shaped update snapshot");
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.change, ToolkitChangeKind::Updated);
+    assert_eq!(event.entry_id, "VaughanHeathBrownKitCore");
+    assert_eq!(event.from_revision, "fixture-rev-1");
+    assert_eq!(event.to_revision.as_deref(), Some("fixture-rev-2"));
+    assert_eq!(event.affected_scopes, vec!["all_finite".to_string()]);
+    assert_eq!(
+        event.changed_declarations,
+        vec![FINITE_SUM.to_string(), FINITE_SUM_V2.to_string()]
+    );
+
+    let suggestion = reactivation_suggestion(event, &routes).expect("update affects old routes");
+    let affected = suggestion
+        .affected_routes
+        .iter()
+        .map(|item| {
+            (
+                item.project_id.as_str(),
+                item.task_id.as_str(),
+                item.target_version,
+                item.route_id.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        affected,
+        vec![
+            ("project-a", "task-a", 7, "route-shared"),
+            ("project-b", "task-b", 9, "route-shared"),
+        ]
+    );
+
+    let repeated = toolkit_changes_from_e4_snapshots(previous, updated, "toolkit")
+        .expect("same snapshot pair replays");
+    assert_eq!(events, repeated);
+    let mut store = ReactivationStore::default();
+    assert!(store.accept_event(event, &routes));
+    assert!(!store.accept_event(&repeated[0], &routes));
+    assert_eq!(store.len(), 1);
+
+    let retraction_events = toolkit_changes_from_e4_snapshots(updated, retracted, "toolkit")
+        .expect("project the E4-shaped withdrawal snapshot");
+    assert_eq!(retraction_events.len(), 1);
+    let retraction = &retraction_events[0];
+    assert_eq!(retraction.change, ToolkitChangeKind::Retracted);
+    assert_eq!(retraction.from_revision, "fixture-rev-2");
+    assert_eq!(retraction.to_revision, None);
+    let suggestion = reactivation_suggestion(retraction, &routes_for_retract)
+        .expect("retraction affects routes pinned to the withdrawn revision");
+    assert_eq!(suggestion.affected_routes.len(), 1);
+    assert_eq!(suggestion.affected_routes[0].route_id, "route-retract");
+    assert_eq!(
+        suggestion.affected_routes[0].evidence_ref,
+        "route-evidence:retract"
+    );
 }

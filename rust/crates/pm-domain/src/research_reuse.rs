@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const REUSE_SCHEMA: &str = "pm.research_reuse.v1";
@@ -184,6 +185,219 @@ fn suggestion_id(event_id: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
+#[derive(Debug)]
+struct E4KitEntry {
+    fingerprint: String,
+    entry_id: String,
+    module: String,
+    scopes: Vec<String>,
+    symbols: Vec<String>,
+}
+
+fn e4_source<'a>(snapshot: &'a Value, source: &str) -> Result<Option<&'a Value>, String> {
+    let sources = snapshot
+        .get("sources")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "E4 snapshot is missing its sources object".to_string())?;
+    Ok(sources.get(source))
+}
+
+fn e4_entry_keys(source: &Value) -> Result<BTreeSet<String>, String> {
+    let entries = source
+        .get("entries")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "E4 source is missing its entries object".to_string())?;
+    Ok(entries.keys().cloned().collect())
+}
+
+fn e4_string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|item| nonempty(*item))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn e4_kit_entry(snapshot: &Value, source: &Value, key: &str) -> Result<Option<E4KitEntry>, String> {
+    let entries = source
+        .get("entries")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "E4 source is missing its entries object".to_string())?;
+    let Some(row) = entries.get(key) else {
+        return Ok(None);
+    };
+    let fingerprint = row
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .filter(|value| nonempty(*value))
+        .ok_or_else(|| format!("E4 entry {key} is missing its fingerprint"))?;
+    let contents = snapshot
+        .get("contents")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "E4 snapshot is missing its contents object".to_string())?;
+    let mut body = contents
+        .get(fingerprint)
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| format!("E4 content is missing for fingerprint {fingerprint}"))?;
+    if let Some(provenance) = row.get("provenance").and_then(Value::as_object) {
+        for (name, value) in provenance {
+            body.insert(name.clone(), value.clone());
+        }
+    }
+    if body.get("kind").and_then(Value::as_str) != Some("kit") {
+        return Ok(None);
+    }
+    let module = body
+        .get("import")
+        .and_then(Value::as_str)
+        .filter(|value| nonempty(*value))
+        .ok_or_else(|| format!("E4 kit entry {key} has no import"))?
+        .to_owned();
+    let entry_id = ["id", "qualified_name", "decl_name"]
+        .iter()
+        .find_map(|field| body.get(*field).and_then(Value::as_str))
+        .filter(|value| nonempty(*value))
+        .unwrap_or(key)
+        .to_owned();
+    Ok(Some(E4KitEntry {
+        fingerprint: fingerprint.to_owned(),
+        entry_id,
+        module,
+        scopes: e4_string_list(body.get("applicable_shift_regimes")),
+        symbols: e4_string_list(body.get("symbols")),
+    }))
+}
+
+fn e4_event_id(
+    source: &str,
+    from_revision: &str,
+    to_revision: Option<&str>,
+    entry: &E4KitEntry,
+    new_fingerprint: Option<&str>,
+    change: &str,
+) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"pm.research_reuse.e4.v1\0");
+    for part in [
+        source,
+        from_revision,
+        to_revision.unwrap_or(""),
+        entry.entry_id.as_str(),
+        entry.fingerprint.as_str(),
+        new_fingerprint.unwrap_or(""),
+        change,
+    ] {
+        digest.update(part.as_bytes());
+        digest.update([0]);
+    }
+    format!("e4:{:x}", digest.finalize())
+}
+
+/// Project E4's before/after in-memory index snapshots into E3 change events.
+///
+/// E4 currently keeps a source-level revision and entry fingerprints rather
+/// than an event log. The adapter compares the two snapshots, keeps only
+/// `kind=kit` rows, and emits one deterministic event per changed entry:
+/// an update for a changed fingerprint or a retraction when an old entry
+/// disappears. Newly added entries have no old route to notify.
+pub fn toolkit_changes_from_e4_snapshots(
+    previous: &Value,
+    next: &Value,
+    source_name: &str,
+) -> Result<Vec<ToolkitChangeEvent>, String> {
+    if !nonempty(source_name) {
+        return Err("source name is required".into());
+    }
+    let Some(previous_source) = e4_source(previous, source_name)? else {
+        return Ok(Vec::new());
+    };
+    let next_source = e4_source(next, source_name)?
+        .ok_or_else(|| format!("E4 next snapshot has no source {source_name:?}"))?;
+    let from_revision = previous_source
+        .get("revision")
+        .and_then(Value::as_str)
+        .filter(|value| nonempty(*value))
+        .ok_or_else(|| "E4 previous source revision is missing".to_string())?;
+    let to_revision = next_source
+        .get("revision")
+        .and_then(Value::as_str)
+        .filter(|value| nonempty(*value))
+        .ok_or_else(|| "E4 next source revision is missing".to_string())?;
+    let keys = e4_entry_keys(previous_source)?
+        .union(&e4_entry_keys(next_source)?)
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut events = Vec::new();
+    for key in keys {
+        let previous_entry = e4_kit_entry(previous, previous_source, &key)?;
+        let next_entry = e4_kit_entry(next, next_source, &key)?;
+        match (previous_entry, next_entry) {
+            (Some(old), None) => {
+                let event_id =
+                    e4_event_id(source_name, from_revision, None, &old, None, "retracted");
+                events.push(ToolkitChangeEvent {
+                    event_id,
+                    entry_id: old.entry_id,
+                    module: old.module,
+                    change: ToolkitChangeKind::Retracted,
+                    from_revision: from_revision.to_owned(),
+                    to_revision: None,
+                    affected_scopes: old
+                        .scopes
+                        .into_iter()
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
+                    changed_declarations: old
+                        .symbols
+                        .into_iter()
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
+                });
+            }
+            (Some(old), Some(new)) if old.fingerprint != new.fingerprint => {
+                if from_revision == to_revision {
+                    return Err(format!(
+                        "E4 toolkit entry {key} changed without advancing its source revision"
+                    ));
+                }
+                let event_id = e4_event_id(
+                    source_name,
+                    from_revision,
+                    Some(to_revision),
+                    &old,
+                    Some(&new.fingerprint),
+                    "updated",
+                );
+                let mut scopes = old.scopes.into_iter().collect::<BTreeSet<_>>();
+                scopes.extend(new.scopes);
+                let old_symbols = old.symbols.into_iter().collect::<BTreeSet<_>>();
+                let new_symbols = new.symbols.into_iter().collect::<BTreeSet<_>>();
+                events.push(ToolkitChangeEvent {
+                    event_id,
+                    entry_id: old.entry_id,
+                    module: old.module,
+                    change: ToolkitChangeKind::Updated,
+                    from_revision: from_revision.to_owned(),
+                    to_revision: Some(to_revision.to_owned()),
+                    affected_scopes: scopes.into_iter().collect(),
+                    changed_declarations: old_symbols
+                        .symmetric_difference(&new_symbols)
+                        .cloned()
+                        .collect(),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(events)
+}
+
 /// Produce at most one suggestion for this event.
 ///
 /// Selection requires the same entry and module, the revision named by the
@@ -196,7 +410,8 @@ pub fn reactivation_suggestion(
     if !valid_event(event) {
         return None;
     }
-    let mut affected_by_route: BTreeMap<&str, AffectedResearchRoute> = BTreeMap::new();
+    let mut affected_by_route: BTreeMap<(String, String, i64, String), AffectedResearchRoute> =
+        BTreeMap::new();
     for route in routes {
         if !valid_route(route)
             || route.entry_id != event.entry_id
@@ -213,7 +428,12 @@ pub fn reactivation_suggestion(
             continue;
         };
         affected_by_route
-            .entry(route.route_id.as_str())
+            .entry((
+                route.project_id.clone(),
+                route.task_id.clone(),
+                route.target_version,
+                route.route_id.clone(),
+            ))
             .or_insert_with(|| AffectedResearchRoute {
                 project_id: route.project_id.clone(),
                 task_id: route.task_id.clone(),
