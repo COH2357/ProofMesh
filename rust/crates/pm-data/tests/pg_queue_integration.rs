@@ -2375,12 +2375,25 @@ async fn exercise_verification_lease_fence(dsn: &str, schema: &str) {
         now: 300.0,
         ..Default::default()
     };
+    // The claim transaction reads the effective grant tier from the database,
+    // so the downgraded grant can only claim the basic baseline job.
+    sqlx::query(
+        "UPDATE verifier_admissions SET tier='basic', baseline_id='base-1'
+         WHERE token_hash='adm-fence'",
+    )
+    .execute(pool.pool())
+    .await
+    .unwrap();
     let basic = repo
         .claim_verification_job(&claim(Some("base-1"), Some("basic")))
         .await
         .unwrap()
         .expect("basic admission claims basic baseline job");
     assert_eq!(basic.job_id, "vj-ok");
+    sqlx::query("UPDATE verifier_admissions SET tier='heavy' WHERE token_hash='adm-fence'")
+        .execute(pool.pool())
+        .await
+        .unwrap();
     let heavy = repo
         .claim_verification_job(&claim(Some("base-1"), Some("heavy")))
         .await
