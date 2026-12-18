@@ -199,6 +199,7 @@ fn uid_members_for_body(body: &str, roster: &Roster) -> Option<Vec<(u64, String)
 
 /// Persist one item's transport-state fields, reloading the latest staging
 /// document so ledger-applied confirmed state is never clobbered (T2).
+#[allow(clippy::too_many_arguments)]
 async fn persist_item_state(
     pool: &PgPoolHandle,
     desk: Option<&str>,
