@@ -2,8 +2,8 @@
   "schema_version": 1,
   "kind": "proofmesh.e3.lean_consumer_receipt",
   "status": "passed",
-  "generated_at": "2026-12-18T10:50:53.645489Z",
-  "engine_commit": "a032209e93874b7f8f4d5855fe41548f7665a350",
+  "generated_at": "2026-12-18T10:53:09.266191Z",
+  "engine_commit": "0ad7c2e86cb23b7233d66313560d76662a2bbe76",
   "manifest_sha256": "26ca754ad3c52a619d25f0bf0507cab343197745e6392f731d15cfda996d7567",
   "snapshot": {
     "path": "contracts/closeout/toolkit_snapshot.json",
@@ -74,7 +74,7 @@
       ],
       "cwd": "<mathlib-project>",
       "exit_code": 0,
-      "elapsed_ms": 7369,
+      "elapsed_ms": 5952,
       "stdout_sha256": "e4cf4bdb1b3f0e23893e26fe7858c82292ade6b9466e70a80dd4e994436d1407",
       "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
@@ -92,7 +92,7 @@
       ],
       "cwd": "<mathlib-project>",
       "exit_code": 0,
-      "elapsed_ms": 34809,
+      "elapsed_ms": 29153,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
@@ -106,7 +106,7 @@
       ],
       "cwd": "<mathlib-project>",
       "exit_code": 0,
-      "elapsed_ms": 31687,
+      "elapsed_ms": 28470,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
@@ -120,7 +120,7 @@
       ],
       "cwd": "<mathlib-project>",
       "exit_code": 0,
-      "elapsed_ms": 30057,
+      "elapsed_ms": 30142,
       "stdout_sha256": "6704f682e807756db9a08e39dc376580e96a93067a2baba5b8cccee3b3ecfd6f",
       "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
