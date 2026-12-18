@@ -25,8 +25,7 @@ const MAX_OVERLAY_PROFILE_BYTES: usize = 256;
 const MAX_CACHED_OVERLAYS: usize = 256;
 const MAX_CACHED_OVERLAY_NAME_BYTES: usize = 256;
 const MAX_MODULE_NAME_BYTES: usize = 2 * 1024 * 1024;
-const MAX_INVENTORY_ITEMS: usize =
-    16_384 * pm_domain::MAX_INVENTORY_PARTS as usize;
+const MAX_INVENTORY_ITEMS: usize = 16_384 * pm_domain::MAX_INVENTORY_PARTS as usize;
 
 const BOOLEAN_CAPABILITY_FIELDS: [&str; 10] = [
     "build",
@@ -140,9 +139,7 @@ fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainErro
     for &field in &BOOLEAN_CAPABILITY_FIELDS {
         if let Some(value) = obj.get(field) {
             if !(value.is_null() || value.is_boolean()) {
-                return Err(DomainError::BadRequest(format!(
-                    "invalid verifier {field}"
-                )));
+                return Err(DomainError::BadRequest(format!("invalid verifier {field}")));
             }
         }
     }
@@ -165,18 +162,12 @@ fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainErro
                     .as_str()
                     .is_some_and(|text| valid_metadata_text(text, MAX_METADATA_TEXT_CHARS))
             {
-                return Err(DomainError::BadRequest(format!(
-                    "invalid verifier {field}"
-                )));
+                return Err(DomainError::BadRequest(format!("invalid verifier {field}")));
             }
         }
     }
     if let Some(value) = obj.get("local_environment_id") {
-        if !value.is_null()
-            && !value
-                .as_str()
-                .is_some_and(valid_environment_id)
-        {
+        if !value.is_null() && !value.as_str().is_some_and(valid_environment_id) {
             return Err(DomainError::BadRequest(
                 "invalid verifier local_environment_id".into(),
             ));
@@ -189,9 +180,7 @@ fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainErro
                     .as_str()
                     .is_some_and(|text| valid_identifier(text, MAX_IDENTIFIER_BYTES))
             {
-                return Err(DomainError::BadRequest(format!(
-                    "invalid verifier {field}"
-                )));
+                return Err(DomainError::BadRequest(format!("invalid verifier {field}")));
             }
         }
     }
@@ -207,11 +196,7 @@ fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainErro
         }
     }
     if let Some(value) = obj.get("selfcheck_instance") {
-        if !value.is_null()
-            && !value
-                .as_str()
-                .is_some_and(|id| lower_hex(id, 32))
-        {
+        if !value.is_null() && !value.as_str().is_some_and(|id| lower_hex(id, 32)) {
             return Err(DomainError::BadRequest(
                 "invalid verifier self-check instance".into(),
             ));
@@ -242,8 +227,7 @@ fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainErro
             }
             for profile in profiles.values() {
                 if !profile.as_str().is_some_and(|text| {
-                    text.len() <= MAX_OVERLAY_PROFILE_BYTES
-                        && !text.chars().any(char::is_control)
+                    text.len() <= MAX_OVERLAY_PROFILE_BYTES && !text.chars().any(char::is_control)
                 }) {
                     return Err(DomainError::BadRequest(
                         "invalid verifier overlay_profiles".into(),
@@ -263,9 +247,9 @@ fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainErro
                 ));
             };
             if entries.iter().any(|entry| {
-                !entry.as_str().is_some_and(|text| {
-                    valid_build_reference(text, MAX_CACHED_OVERLAY_NAME_BYTES)
-                })
+                !entry
+                    .as_str()
+                    .is_some_and(|text| valid_build_reference(text, MAX_CACHED_OVERLAY_NAME_BYTES))
             }) {
                 return Err(DomainError::BadRequest(
                     "invalid verifier cached_overlays".into(),
@@ -275,9 +259,8 @@ fn validate_capability_bounds(obj: &Map<String, Value>) -> Result<(), DomainErro
     }
     if let Some(value) = obj.get("inventory_batch") {
         if !value.is_null() {
-            let batch = InventoryBatch::deserialize(value).map_err(|_| {
-                DomainError::BadRequest("invalid verifier inventory batch".into())
-            })?;
+            let batch = InventoryBatch::deserialize(value)
+                .map_err(|_| DomainError::BadRequest("invalid verifier inventory batch".into()))?;
             if !batch.is_valid() {
                 return Err(DomainError::BadRequest(
                     "invalid verifier inventory batch".into(),
@@ -903,8 +886,7 @@ mod tests {
             );
         }
 
-        let profile =
-            r#"["leanprover/lean4:v4.36.0","fc4f59e577feb1a4956671bc04ac18aaaf8cd842"]"#;
+        let profile = r#"["leanprover/lean4:v4.36.0","fc4f59e577feb1a4956671bc04ac18aaaf8cd842"]"#;
         let valid_nested = json!({
             "protocol_version": 2,
             "toolchain": "leanprover/lean4:v4.36.0",
