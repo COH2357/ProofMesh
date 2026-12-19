@@ -170,9 +170,14 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
         authorize_verifier(caller)?;
         validate_worker_identity(&input.worker_id, &input.backend)?;
         let version = validate_worker_version(&input.backend, &input.worker_version)?;
+        // Heartbeats from pre-cap workers may still report the old oversized
+        // configuration. Normalize it first so the heartbeat reaches the
+        // repository reconciliation instead of being rejected forever.
+        let max_concurrency = input.max_concurrency.min(MAX_WORKER_CONCURRENCY);
+        let active_jobs = input.active_jobs.min(max_concurrency);
         let memory_tier = validate_capacity(
-            input.max_concurrency,
-            input.active_jobs,
+            max_concurrency,
+            active_jobs,
             &input.memory_tier,
             input.available_memory_bytes,
         )?;
@@ -219,8 +224,8 @@ impl<R: VerifierQueueRepository + VerifierWorkerRepository + LeaseReclaimer> Ver
                     trusted,
                     backend: input.backend.clone(),
                     worker_version: version,
-                    max_concurrency: input.max_concurrency,
-                    active_jobs: input.active_jobs,
+                    max_concurrency,
+                    active_jobs,
                     memory_tier: memory_tier.as_str().to_string(),
                     available_memory_bytes: input.available_memory_bytes,
                     capabilities_json: serde_json::to_string(&capabilities)

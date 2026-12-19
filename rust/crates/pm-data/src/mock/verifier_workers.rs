@@ -380,16 +380,27 @@ impl VerifierWorkerRepository for MockVerifierRepo {
         }
 
         self.queue.seed(|q| {
+            let claimed = |status: &str, worker_id: Option<&str>| {
+                status == "CLAIMED" && worker_id == Some(req.worker_id.as_str())
+            };
             let active_jobs = q
-                .workers
-                .get(&req.worker_id)
-                .map(|slot| slot.active_jobs)
-                .unwrap_or(0);
+                .verification_jobs
+                .iter()
+                .filter(|job| claimed(&job.status, job.worker_id.as_deref()))
+                .count()
+                + q.certificate_jobs
+                    .iter()
+                    .filter(|job| claimed(&job.status, job.worker_id.as_deref()))
+                    .count()
+                + q.module_build_jobs
+                    .iter()
+                    .filter(|job| claimed(&job.status, job.worker_id.as_deref()))
+                    .count();
             q.workers.insert(
                 req.worker_id.clone(),
                 MockWorkerSlot {
                     max_concurrency: req.max_concurrency,
-                    active_jobs,
+                    active_jobs: active_jobs as i32,
                     last_heartbeat_at: req.now,
                 },
             );

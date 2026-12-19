@@ -1953,15 +1953,56 @@ async fn heartbeat_preserves_server_active_jobs_and_caps_worker_concurrency() {
     let now = 8_000.0;
     let caller = trusted_caller("alice");
 
+    // An oversized heartbeat is normalized to the cap so legacy workers can
+    // reach repository-side reconciliation instead of being rejected forever.
     let mut oversized = heartbeat_req("w-too-wide", "2.14.0", r#"{"protocol_version":2}"#);
-    oversized.max_concurrency = 1_025;
+    oversized.max_concurrency = 4_096;
+    oversized.active_jobs = 4_096;
+    svc.record_heartbeat(&caller, &oversized, now)
+        .await
+        .unwrap();
+    let normalized = repo.get_worker("w-too-wide", now).await.unwrap().unwrap();
+    assert_eq!(normalized.max_concurrency, 1_024);
+    assert_eq!(normalized.active_jobs, 0);
+
+    // A legacy row already stored above the cap is repairable by its next
+    // heartbeat even when the worker still reports the old configuration.
+    let mut legacy = heartbeat_req("w-legacy-wide", "2.14.0", r#"{"protocol_version":2}"#);
+    legacy.max_concurrency = 2;
+    svc.record_heartbeat(&caller, &legacy, now).await.unwrap();
+    repo.seed_workers(|state| {
+        if let Some(worker) = state.workers.get_mut("w-legacy-wide") {
+            worker.max_concurrency = 4_096;
+            worker.active_jobs = 4_096;
+        }
+    });
+    repo.seed_queue(|queue| {
+        if let Some(slot) = queue.workers.get_mut("w-legacy-wide") {
+            slot.max_concurrency = 4_096;
+            slot.active_jobs = 4_096;
+        }
+    });
+    let mut legacy_retry = heartbeat_req("w-legacy-wide", "2.14.0", r#"{"protocol_version":2}"#);
+    legacy_retry.max_concurrency = 4_096;
+    legacy_retry.active_jobs = 4_096;
+    svc.record_heartbeat(&caller, &legacy_retry, now + 0.5)
+        .await
+        .unwrap();
+    let repaired = repo.get_worker("w-legacy-wide", now + 0.5).await.unwrap().unwrap();
+    assert_eq!(repaired.max_concurrency, 1_024);
+    assert_eq!(repaired.active_jobs, 0);
+    assert_eq!(repaired.active_jobs, 0);
+
+    let mut invalid = heartbeat_req("w-invalid", "2.14.0", r#"{"protocol_version":2}"#);
+    invalid.max_concurrency = 0;
     assert!(matches!(
-        svc.record_heartbeat(&caller, &oversized, now).await,
+        svc.record_heartbeat(&caller, &invalid, now).await,
         Err(DomainError::BadRequest(_))
     ));
-    oversized.worker_id = "w-max-wide".into();
-    oversized.max_concurrency = 1_024;
-    svc.record_heartbeat(&caller, &oversized, now)
+
+    let mut max_wide = heartbeat_req("w-max-wide", "2.14.0", r#"{"protocol_version":2}"#);
+    max_wide.max_concurrency = 1_024;
+    svc.record_heartbeat(&caller, &max_wide, now)
         .await
         .unwrap();
 
