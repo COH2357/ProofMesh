@@ -1988,9 +1988,12 @@ async fn heartbeat_preserves_server_active_jobs_and_caps_worker_concurrency() {
     svc.record_heartbeat(&caller, &legacy_retry, now + 0.5)
         .await
         .unwrap();
-    let repaired = repo.get_worker("w-legacy-wide", now + 0.5).await.unwrap().unwrap();
+    let repaired = repo
+        .get_worker("w-legacy-wide", now + 0.5)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(repaired.max_concurrency, 1_024);
-    assert_eq!(repaired.active_jobs, 0);
     assert_eq!(repaired.active_jobs, 0);
 
     let mut invalid = heartbeat_req("w-invalid", "2.14.0", r#"{"protocol_version":2}"#);
@@ -2002,9 +2005,7 @@ async fn heartbeat_preserves_server_active_jobs_and_caps_worker_concurrency() {
 
     let mut max_wide = heartbeat_req("w-max-wide", "2.14.0", r#"{"protocol_version":2}"#);
     max_wide.max_concurrency = 1_024;
-    svc.record_heartbeat(&caller, &max_wide, now)
-        .await
-        .unwrap();
+    svc.record_heartbeat(&caller, &max_wide, now).await.unwrap();
 
     let mut slots = heartbeat_req("w-slots", "2.14.0", r#"{"protocol_version":2}"#);
     slots.max_concurrency = 2;
